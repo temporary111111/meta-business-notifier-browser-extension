@@ -17,6 +17,8 @@ const OFFSCREEN_URL = 'offscreen.html';
 const NOTIF_ID = 'mbs-new-message';
 const BLIND_NOTIF_ID = 'mbs-blind';
 const SETTINGS_KEY = 'alertSettings';
+const INBOX_URL = 'https://business.facebook.com/latest/inbox/all/';
+const INBOX_PATTERN = 'https://business.facebook.com/latest/inbox/*';
 
 // aggressive defaults; everything is editable in the popup
 const DEFAULT_SETTINGS = {
@@ -26,6 +28,7 @@ const DEFAULT_SETTINGS = {
   escalateAfterMin: 2,
   maxRingMin: 30,
   volume: 0.8,
+  openOnStartup: true,
 };
 
 const rt = {
@@ -372,6 +375,20 @@ chrome.runtime.onInstalled.addListener(async () => {
 chrome.runtime.onStartup.addListener(async () => {
   await loadSettings();
   updateBadge();
+  if (rt.settings.openOnStartup) await ensureInboxTab();
 });
+
+// Make "open Chrome and it just works" true: if the pinned monitoring tab is
+// not restored (e.g. startup set to the New Tab page), open it in the
+// background. The content script arms itself once it reaches the inbox route.
+async function ensureInboxTab() {
+  try {
+    const found = await chrome.tabs.query({ url: INBOX_PATTERN });
+    if (found && found.length) return;
+    await chrome.tabs.create({ url: INBOX_URL, pinned: true, active: false });
+  } catch {
+    /* no tabs permission for the pattern, or no window yet */
+  }
+}
 
 loadSettings().then(updateBadge);

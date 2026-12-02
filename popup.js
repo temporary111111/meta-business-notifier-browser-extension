@@ -192,6 +192,7 @@ function readAlertForm() {
     escalateAfterMin: Math.max(0, parseInt($('escalateMin').value, 10) || 0),
     maxRingMin: Math.max(0, parseInt($('maxRingMin').value, 10) || 0),
     volume: Math.max(0, Math.min(100, parseInt($('volume').value, 10) || 0)) / 100,
+    openOnStartup: $('openOnStartup').checked,
   };
 }
 
@@ -205,6 +206,7 @@ function fillAlertForm(s) {
   const vol = Math.round((s.volume != null ? s.volume : 0.8) * 100);
   $('volume').value = String(vol);
   $('volLabel').textContent = vol + '%';
+  $('openOnStartup').checked = s.openOnStartup !== false;
   formLoaded = true;
 }
 
@@ -320,7 +322,7 @@ $('resetPanel').addEventListener('click', () =>
 );
 
 /* alert settings */
-['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin'].forEach((id) => {
+['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin', 'openOnStartup'].forEach((id) => {
   $(id).addEventListener('change', scheduleSave);
 });
 

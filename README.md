@@ -86,6 +86,25 @@ apply live, including while it is ringing.
 6. Pin the tab (right-click → Pin)
 
 Chrome shows a "developer mode extensions" notice at startup; cosmetic only.
+**Do not click "Disable"** — that turns the extension off until you re-enable it.
+
+## Hands-off startup
+
+Once installed, nothing else is needed: no terminal, no server, no scripts.
+
+- **Open Chrome and it runs.** On browser start the extension checks for an
+  inbox tab and opens the pinned monitoring tab in the background if it is
+  missing (`Alert → Buksan ang inbox tab pag-start ng Chrome`, on by default).
+- **No local server.** The `127.0.0.1` server used during development was only
+  for live-DOM testing and is not part of the extension.
+- **No Node/npm.** Plain MV3 extension; settings live in `chrome.storage`.
+- The machine must stay awake (already applied) and Chrome must be running.
+- The folder must stay where it is; moving or deleting it breaks the unpacked
+  install.
+
+If Chrome's dev-mode bubble ever bothers you, the warning-free options are the
+Chrome Web Store or an enterprise-policy force-install; both are packaging
+steps, not code changes.
 
 ## Recommended Chrome settings
 
@@ -99,7 +118,7 @@ Chrome shows a "developer mode extensions" notice at startup; cosmetic only.
   blind timer, route, events.
 - Click the extension icon for the popup: count, simulator, reader settings,
   **Alert** settings (ringtone, ring/pause, escalation, max ring, volume),
-  **Test sound** and **Stop alert**.
+  **Test sound** and **Stop alert**, plus the startup-tab toggle.
 - **Simulator** (`Set` / `+1` / `Clear`) lets you test the count logic and the
   alert pipeline without waiting for a real customer message. Simulated counts
   are never persisted and their toast is prefixed `TEST`.
