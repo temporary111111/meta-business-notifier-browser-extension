@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>MBS Reader</title>
+<style>
+  :root {
+    --bg: #15181c;
+    --bg2: #1c2126;
+    --line: #2b3138;
+    --fg: #e8eaed;
+    --muted: #8b949e;
+    --dim: #5b636d;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+    --accent: #ff8a3d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 336px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  header {
+    display: flex; align-items: center; gap: 7px;
+    padding: 10px 12px; background: var(--bg2);
+    border-bottom: 1px solid var(--line);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  .title { font-weight: 700; }
+  .ver { color: var(--dim); }
+  .sp { flex: 1; }
+
+  .body { padding: 12px; display: grid; gap: 12px; }
+  .count { display: flex; align-items: baseline; gap: 8px; }
+  .num { font-size: 30px; font-weight: 700; line-height: 1; }
+  .num.hot { color: var(--accent); }
+  .unit { color: var(--muted); }
+  .delta { color: var(--accent); font-weight: 700; margin-left: auto; }
+
+  .grid { display: grid; grid-template-columns: 78px 1fr; gap: 3px 8px; }
+  .k { color: var(--muted); }
+  .v { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ok { color: var(--ok); }
+  .warnT { color: var(--warn); }
+  .badT { color: var(--bad); }
+
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
+  .card h3 { margin: 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  input[type="number"] {
+    width: 72px; padding: 4px 6px; border-radius: 5px;
+    border: 1px solid var(--line); background: #0f1215; color: var(--fg);
+    font: inherit;
+  }
+  select {
+    padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
+    background: #0f1215; color: var(--fg); font: inherit; flex: 1;
+  }
+  button {
+    font: inherit; color: var(--fg); background: #262c33; border: 1px solid #363d45;
+    border-radius: 5px; padding: 4px 9px; cursor: pointer;
+  }
+  button:hover { background: #2f373f; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.primary:hover { background: #2a7bf5; }
+  button:disabled { opacity: .45; cursor: default; }
+
+  .hint { color: var(--dim); font-size: 11px; }
+  .events { max-height: 92px; overflow: auto; display: grid; gap: 1px; color: #9aa4b0; }
+  .events div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .events .t { color: var(--dim); }
+  .events .up { color: var(--accent); }
+  .events .warn, .events .blind { color: var(--warn); }
+  .events .init { color: #58a6ff; }
+
+  .empty { padding: 16px 12px; display: grid; gap: 10px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <span class="title">MBS Reader</span>
+    <span class="ver" id="ver">0.1.0</span>
+    <span class="sp"></span>
+    <button id="focusTab" title="Show the monitoring tab">↗</button>
+  </header>
+
+  <div id="empty" class="empty hidden">
+    <div><strong>Walang monitoring tab.</strong></div>
+    <div class="hint">Buksan ang inbox sa Chrome at i-reload kung bagong install ang extension.</div>
+    <button id="openInbox" class="primary">Buksan ang Inbox tab</button>
+  </div>
+
+  <div id="main" class="body">
+    <div>
+      <div class="count">
+        <span class="num" id="num">–</span>
+        <span class="unit">unread</span>
+        <span class="delta" id="delta"></span>
+      </div>
+      <div class="hint" id="routeLine">—</div>
+    </div>
+
+    <div class="grid">
+      <div class="k">source</div><div class="v" id="source">—</div>
+      <div class="k">detectors</div><div class="v" id="detectors">—</div>
+      <div class="k">last change</div><div class="v" id="change">—</div>
+      <div class="k">last scan</div><div class="v" id="scanAt">—</div>
+      <div class="k">blind</div><div class="v" id="blind">—</div>
+    </div>
+
+    <div class="card">
+      <h3>Simulator</h3>
+      <div class="row">
+        <input type="number" id="fakeValue" min="0" max="999" value="1" />
+        <button id="fakeSet">Set</button>
+        <button id="fakeBump">+1</button>
+        <button id="fakeClear">Clear</button>
+      </div>
+      <div class="hint" id="fakeState">Walang simulation. Live ang binabasa.</div>
+    </div>
+
+    <div class="card">
+      <h3>Reader settings</h3>
+      <div class="row">
+        <span class="k">Blind alarm</span>
+        <select id="blindSelect">
+          <option value="60000">1 min (sobrang aggressive)</option>
+          <option value="180000">3 min</option>
+          <option value="300000">5 min (aggressive)</option>
+          <option value="900000">15 min</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="row" style="gap:6px; cursor:pointer">
+          <input type="checkbox" id="panelToggle" />
+          <span>Ipakita ang panel sa page</span>
+        </label>
+      </div>
+      <div class="row">
+        <button id="forceScan">Force scan</button>
+        <button id="resetPanel">Reset panel</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Events</h3>
+      <div class="events" id="events"><div class="t">wala pa</div></div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

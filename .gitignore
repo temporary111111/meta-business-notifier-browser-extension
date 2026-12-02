@@ -1,0 +1,24 @@
+# deps
+node_modules/
+package-lock.json
+
+# build output
+dist/
+build/
+*.zip
+*.crx
+*.pem
+
+# logs
+*.log
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# editor
+.vscode/
+.idea/
+*.swp
+*~
