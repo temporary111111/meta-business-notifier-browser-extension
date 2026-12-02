@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "MBS Reader (Meta Inbox Alert)",
-  "version": "0.1.0",
-  "description": "Reads the unread message count from the Meta Business Suite inbox so we can alert you reliably later.",
-  "permissions": ["storage"],
+  "version": "0.2.0",
+  "description": "Reads the unread count from the Meta Business Suite inbox and rings until the messages are read.",
+  "permissions": ["storage", "notifications", "offscreen"],
   "host_permissions": ["https://business.facebook.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": ["https://business.facebook.com/*"],

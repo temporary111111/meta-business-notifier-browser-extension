@@ -7,6 +7,9 @@ const BLIND_OPTIONS = [60000, 180000, 300000, 900000];
 let monitorTab = null;
 let state = null;
 let refreshTimer = null;
+let alertInfo = null;
+let formLoaded = false;
+let saveTimer = null;
 
 /* ------------------------------------------------------------------ */
 /* tab discovery + messaging                                           */
@@ -25,6 +28,21 @@ function send(tabId, msg) {
       if (err) reject(new Error(err.message));
       else resolve(res);
     });
+  });
+}
+
+// background messaging never rejects: the popup must still work when the
+// service worker is waking up
+function sendBg(msg) {
+  return new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage(msg, (res) => {
+        void chrome.runtime.lastError;
+        resolve(res || null);
+      });
+    } catch {
+      resolve(null);
+    }
   });
 }
 
@@ -164,27 +182,82 @@ function render() {
 }
 
 /* ------------------------------------------------------------------ */
+/* alert settings                                                      */
+/* ------------------------------------------------------------------ */
+function readAlertForm() {
+  return {
+    sound: $('soundSel').value,
+    ringSec: parseFloat($('ringSec').value) || 1.5,
+    pauseSec: parseFloat($('pauseSec').value) || 8.5,
+    escalateAfterMin: Math.max(0, parseInt($('escalateMin').value, 10) || 0),
+    maxRingMin: Math.max(0, parseInt($('maxRingMin').value, 10) || 0),
+    volume: Math.max(0, Math.min(100, parseInt($('volume').value, 10) || 0)) / 100,
+  };
+}
+
+function fillAlertForm(s) {
+  if (!s) return;
+  $('soundSel').value = s.sound || 'dingdong';
+  $('ringSec').value = s.ringSec != null ? s.ringSec : 1.5;
+  $('pauseSec').value = s.pauseSec != null ? s.pauseSec : 8.5;
+  $('escalateMin').value = s.escalateAfterMin != null ? s.escalateAfterMin : 2;
+  $('maxRingMin').value = s.maxRingMin != null ? s.maxRingMin : 30;
+  const vol = Math.round((s.volume != null ? s.volume : 0.8) * 100);
+  $('volume').value = String(vol);
+  $('volLabel').textContent = vol + '%';
+  formLoaded = true;
+}
+
+function renderAlert(info) {
+  if (!info) {
+    $('alertState').innerHTML = '<span class="warnT">background off</span>';
+    $('testSound').disabled = true;
+    $('stopAlert').disabled = true;
+    return;
+  }
+  if (!formLoaded && info.settings) fillAlertForm(info.settings);
+
+  $('alertState').innerHTML = info.alerting
+    ? '<span class="ringing">● tumutunog</span>'
+    : info.blind
+    ? '<span class="badT">blind</span>'
+    : 'idle';
+
+  $('testSound').disabled = !!info.alerting;
+  $('stopAlert').disabled = !info.alerting;
+}
+
+async function saveAlert() {
+  const res = await sendBg({ type: 'mbs:setSettings', settings: readAlertForm() });
+  if (res && res.ok) alertInfo = Object.assign({}, alertInfo, { settings: res.settings });
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveAlert, 250);
+}
+
+/* ------------------------------------------------------------------ */
 /* refresh loop                                                        */
 /* ------------------------------------------------------------------ */
 async function refresh() {
+  alertInfo = await sendBg({ type: 'mbs:getAlert' });
+
   try {
     if (!monitorTab || monitorTab.id == null) monitorTab = await findMonitorTab();
     if (!monitorTab) {
       state = null;
-      render();
-      return;
-    }
-    const res = await send(monitorTab.id, { type: 'getState' });
-    if (res && res.ok) {
-      state = res.state;
     } else {
-      state = null;
+      const res = await send(monitorTab.id, { type: 'getState' });
+      state = res && res.ok ? res.state : null;
     }
   } catch {
     monitorTab = null;
     state = null;
   }
+
   render();
+  renderAlert(alertInfo);
 }
 
 /* ------------------------------------------------------------------ */
@@ -243,6 +316,30 @@ $('forceScan').addEventListener('click', () =>
 $('resetPanel').addEventListener('click', () =>
   withErrors(async () => {
     await call({ type: 'resetPanel' });
+  })
+);
+
+/* alert settings */
+['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin'].forEach((id) => {
+  $(id).addEventListener('change', scheduleSave);
+});
+
+$('volume').addEventListener('input', () => {
+  $('volLabel').textContent = $('volume').value + '%';
+  scheduleSave();
+});
+
+$('testSound').addEventListener('click', () =>
+  withErrors(async () => {
+    await saveAlert();
+    const res = await sendBg({ type: 'mbs:testSound', settings: readAlertForm() });
+    if (res && !res.ok) throw new Error(res.error || 'test failed');
+  })
+);
+
+$('stopAlert').addEventListener('click', () =>
+  withErrors(async () => {
+    await sendBg({ type: 'mbs:stop' });
   })
 );
 

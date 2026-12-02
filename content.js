@@ -26,7 +26,7 @@
   if (window.__MBIA_READER__) return;
   window.__MBIA_READER__ = true;
 
-  const BUILD = '0.1.0';
+  const BUILD = '0.2.0';
   const HOST_ID = 'mbia-reader-host';
 
   const CFG = {
@@ -85,6 +85,7 @@
     lastHref: location.href,
     lastMismatch: null,
     lastMismatchAt: 0,
+    lastHealthAt: 0,
     events: [],
     restored: null,
   };
@@ -120,6 +121,31 @@
     state.events.unshift({ t: Date.now(), kind, msg });
     if (state.events.length > CFG.maxEvents) state.events.length = CFG.maxEvents;
     dirty();
+  }
+
+  // bridge to the background service worker (alerts). Never throws: a
+  // reloaded extension invalidates the context and that must not break
+  // the reader.
+  function postBg(msg) {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
+      const p = chrome.runtime.sendMessage(msg);
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      /* extension context invalidated */
+    }
+  }
+
+  function postHealth(now) {
+    state.lastHealthAt = now;
+    postBg({
+      type: 'mbs:health',
+      blind: !!state.blind,
+      count: state.count,
+      gapMs: state.blindGapMs,
+      armed: !!state.armed,
+      at: now,
+    });
   }
 
   /* ---------------------------------------------------------------- */
@@ -186,6 +212,8 @@
     if (source !== 'fake') {
       store.set({ lastCount: value, lastCountAt: now });
     }
+
+    postBg({ type: 'mbs:count', count: value, prev: prev, source: source, at: now });
   }
 
   function armPendingCheck() {
@@ -240,9 +268,11 @@
       state.blind = true;
       state.blindLogged = true;
       logEvent('blind', 'BLIND — walang nabasa for ' + rel(gap));
+      postHealth(now);
     } else if (!blind && state.blind) {
       state.blind = false;
       logEvent('ok', 'Bumalik ang signal');
+      postHealth(now);
     }
   }
 
@@ -316,6 +346,7 @@
 
     applyCount(value, source, now);
     updateBlind(now);
+    if (now - state.lastHealthAt > 60000) postHealth(now);
     dirty();
   }
 
@@ -497,7 +528,7 @@
           '<div class="log" data-ref="log"></div>' +
         '</div>' +
         '<div class="foot" data-ref="foot">' +
-          '<span class="hint">phase 1 &middot; reader only &middot; drag the header to move</span>' +
+          '<span class="hint">phase 2 &middot; reader + alert &middot; drag the header to move</span>' +
         '</div>' +
       '</div>';
 

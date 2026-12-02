@@ -4,8 +4,8 @@ Chrome extension that reads the unread-message count from the Meta Business Suit
 inbox reliably, so we can alert you when a new chat arrives (Meta's own
 notification does not fire for this account).
 
-**Phase 1 (this build): reader only.** No sound yet. The goal of this phase is to
-prove the GUI reading is solid before we add notifications.
+**Phase 2 (this build): reader + audible alert.** The reader is validated against
+live traffic; this build adds the ringtone, toast, badge and blindness alarm.
 
 ---
 
@@ -49,6 +49,32 @@ why the monitoring tab must stay there.
 - **Timer-free scheduling** — `setTimeout` is throttled/frozen in hidden tabs, so
   mutation coalescing uses `MessageChannel` and rendering is synchronous.
 
+## Alert engine (Phase 2)
+
+The ringtone is **one looping audio buffer**, `[ring ... silence ...]` repeated.
+That is deliberate: it removes repeated alarms, so Chrome's 30s `chrome.alarms`
+minimum and timer drift do not apply.
+
+| Stage | When | Pattern |
+|---|---|---|
+| 0 | new message | user ringtone, `ringSec` + `pauseSec` (default 1.5s / 8.5s) |
+| 1 | after `escalateAfterMin` | same tone, pause halved (min 2s) |
+| 2 | after 2× `escalateAfterMin` | continuous klaxon, 0.3s gap |
+
+It stops when the unread count reaches 0, when `maxRingMin` is reached, or when
+you press **Stop alert** in the popup. Settings are editable in the popup and
+apply live, including while it is ringing.
+
+- **Audio document** — an offscreen document (`AUDIO_PLAYBACK`) owns the
+  `AudioContext`, so audio keeps playing while the inbox tab is hidden.
+- **No audio files** — the ringtones are synthesized with `OfflineAudioContext`
+  at runtime (ding-dong / beep / klaxon).
+- **Toast** — `chrome.notifications`, silent, because the ringtone is the sound.
+  It opens the monitoring tab when clicked.
+- **Badge** — red count on the toolbar icon; `!` when blind.
+- **Blindness alarm** — the content script reports health; a 5-minute gap with no
+  readable nav raises a persistent toast and turns the badge red.
+
 ## Install (unpacked)
 
 1. Open `chrome://extensions`
@@ -71,22 +97,27 @@ Chrome shows a "developer mode extensions" notice at startup; cosmetic only.
 
 - A debug panel appears bottom-left of the page: count, source, detectors,
   blind timer, route, events.
-- Click the extension icon for the popup: simulator, blind-alarm threshold,
-  panel toggle, Force scan.
-- **Simulator** (`Set` / `+1` / `Clear`) lets you test the count logic without
-  waiting for a real customer message. Simulated counts are never persisted.
+- Click the extension icon for the popup: count, simulator, reader settings,
+  **Alert** settings (ringtone, ring/pause, escalation, max ring, volume),
+  **Test sound** and **Stop alert**.
+- **Simulator** (`Set` / `+1` / `Clear`) lets you test the count logic and the
+  alert pipeline without waiting for a real customer message. Simulated counts
+  are never persisted and their toast is prefixed `TEST`.
 
 ## Test matrix
 
 | Scenario | Expected |
 |---|---|
 | Load with unread present | Baseline logged, no alert |
-| New message arrives | Count up, event `up: n → n+1` |
-| Read on phone (count drops) | Event `down`, baseline resets |
+| New message arrives | Count up, event `up: n → n+1`, ringtone starts |
+| Read on phone (count drops) | Event `down`, ringtone stops |
 | Tab hidden / backgrounded | Still updates via live region |
 | Reload / restart Chrome | No double events (baseline re-read) |
 | Nav not found (other route) | `missing` + blind timer runs |
-| Meta redesigns the DOM | Blind alarm goes red |
+| Meta redesigns the DOM | Blind alarm goes red + toast |
+| Unread left for `maxRingMin` | Ringtone stops, "Tumigil ang tunog" toast |
+| Windows muted | No sound, but toast and badge still fire |
+| `Test sound` | One ring cycle, no alert state change |
 
 ## Power (applied)
 
@@ -100,6 +131,7 @@ powercfg /change standby-timeout-ac 30
 
 ## Next phases
 
-- **Phase 2** — sound (offscreen document), Windows toast, toolbar badge, title
-  flash, escalating repeat until read, aggressive blindness alarm.
-- **Phase 3** — volume, sound picker, quiet hours, optional keep-awake helper.
+- **Phase 2** — done: looping ringtone (no alarm minimum), escalation, toast,
+  badge, blindness alarm, popup settings.
+- **Phase 3** — quiet hours, per-channel switches, optional keep-awake helper,
+  and a "quiet while I'm actively replying" option.

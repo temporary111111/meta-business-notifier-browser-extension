@@ -80,6 +80,21 @@
   .events .warn, .events .blind { color: var(--warn); }
   .events .init { color: #58a6ff; }
 
+  details.card { padding: 0; }
+  details.card > summary {
+    list-style: none; cursor: pointer; padding: 10px;
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); font-weight: 700;
+  }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary::before { content: '▸ '; color: var(--dim); }
+  details.card[open] > summary::before { content: '▾ '; }
+  details.card > .inner { padding: 0 10px 10px; display: grid; gap: 8px; }
+  details.card[open] > summary { border-bottom: 1px solid var(--line); }
+  input[type="range"] { accent-color: var(--accent); }
+  details.card input[type="number"] { width: 58px; }
+  .ringing { color: var(--bad); font-weight: 700; }
+
   .empty { padding: 16px 12px; display: grid; gap: 10px; }
   .hidden { display: none !important; }
 </style>
@@ -88,7 +103,7 @@
   <header>
     <span class="dot" id="dot"></span>
     <span class="title">MBS Reader</span>
-    <span class="ver" id="ver">0.1.0</span>
+    <span class="ver" id="ver">0.2.0</span>
     <span class="sp"></span>
     <button id="focusTab" title="Show the monitoring tab">↗</button>
   </header>
@@ -156,6 +171,50 @@
       <div class="events" id="events"><div class="t">wala pa</div></div>
     </div>
   </div>
+
+  <details class="card" id="alertCard" style="margin:0 12px 12px" open>
+    <summary>Alert</summary>
+    <div class="inner">
+      <div class="row">
+        <span class="k" style="width:74px">Ringtone</span>
+        <select id="soundSel">
+          <option value="dingdong">Ding-dong</option>
+          <option value="beep">Beep</option>
+          <option value="klaxon">Klaxon</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="k" style="width:40px">Ring</span>
+        <input type="number" id="ringSec" min="0.3" max="30" step="0.5" />
+        <span class="hint">s</span>
+        <span class="k" style="width:44px;margin-left:8px">Pause</span>
+        <input type="number" id="pauseSec" min="1" max="300" step="1" />
+        <span class="hint">s</span>
+      </div>
+      <div class="row">
+        <span class="k" style="width:74px">Escalate</span>
+        <input type="number" id="escalateMin" min="0" max="120" step="1" />
+        <span class="hint">min &middot; 0 = never</span>
+      </div>
+      <div class="row">
+        <span class="k" style="width:74px">Max ring</span>
+        <input type="number" id="maxRingMin" min="0" max="600" step="1" />
+        <span class="hint">min &middot; 0 = walang hanggan</span>
+      </div>
+      <div class="row">
+        <span class="k" style="width:74px">Volume</span>
+        <input type="range" id="volume" min="0" max="100" step="5" style="flex:1" />
+        <span class="v" id="volLabel" style="width:36px;text-align:right">80%</span>
+      </div>
+      <div class="row">
+        <button id="testSound">Test sound</button>
+        <button id="stopAlert">Stop alert</button>
+        <span class="sp"></span>
+        <span class="hint" id="alertState">idle</span>
+      </div>
+      <div class="hint">Tumutunog nang paulit-ulit hanggang bumaba sa 0 ang unread o i-stop mo.</div>
+    </div>
+  </details>
 
   <script src="popup.js"></script>
 </body>
