@@ -4,9 +4,10 @@ Chrome extension that reads the unread-message count from the Meta Business Suit
 inbox reliably, so we can alert you when a new chat arrives (Meta's own
 notification does not fire for this account).
 
-**Phase 3 (this build): reader + message alert + escalating blind alarm.** The
-reader and message ringtone are validated against live traffic; this build turns
-blindness into a first-class alarm with its own sound, cadence and settings.
+**Phase 4 (this build): reader + message alert + escalating blind alarm + quiet
+while replying.** The reader, message ringtone and blind alarm are validated
+against live traffic; this build stops the message ring while you are actually
+typing a reply, then resumes it if unread messages are still waiting.
 
 ---
 
@@ -69,6 +70,31 @@ repeated. That is deliberate: it removes repeated alarms, so Chrome's 30s
 
 Stops when the unread count reaches 0, when `maxRingMin` is reached, or when
 **Stop alert** is pressed. Settings apply live, including while ringing.
+
+### Quiet while replying
+
+The message ring pauses while you are **actually typing** a reply, then resumes
+if messages are still unread. The blind alarm is never quieted.
+
+| Signal | Counts? |
+|---|---|
+| A real keystroke / paste / emoji / delete in the conversation composer | yes |
+| Send (`Enter` without Shift, or a Send button) | yes, 45s grace |
+| Clicking into the composer | no (focus alone is not typing) |
+| Typing in the search box, comment box or a post composer | no (excluded) |
+| Text inserted by Meta's own scripts | no (`isTrusted` filter) |
+| Typing in another app | no |
+
+- Defaults: quiet starts on the first real input, ends **20s after the last
+  input**, and a send gives **45s** of grace. Both are configurable.
+- While quiet: message sound and toast are off; the **badge and event log keep
+  working**; the message is remembered and rings again when the window ends.
+- A ring that already reached `maxRingMin` stays stopped; typing later does not
+  resurrect it.
+- **Blind priority is unchanged.** If the reader goes blind while you type, the
+  siren still fires.
+- Optional (off by default): **stop the current ring when I click the
+  composer**. It does not open a quiet window; it only silences that ring.
 
 ### Blind alarm
 
@@ -157,7 +183,8 @@ steps, not code changes.
 - Click the extension icon for the popup. It is intentionally compact: a status
   line plus collapsed sections you open only when needed.
   - **Alert** — message ringtone, ring/pause, escalation, max ring, volume, toast,
-    startup-tab toggle, **Test sound**.
+    startup-tab toggle, quiet-while-replying (resume idle, send grace, optional
+    stop-on-composer-click), **Test sound**.
   - **Blind alarm** — enable, `blindAfterSec`, repeat, escalation, continuous,
     max, sound, volume, toast, **Test siren**, **Sim 30s**, **Sim full**.
   - **Reader** — page panel toggle, force scan, reset panel.
@@ -178,6 +205,12 @@ steps, not code changes.
 | Load with unread present | Baseline logged, no alert |
 | New message arrives | Count up, event `up: n → n+1`, ringtone starts |
 | Read on phone (count drops) | Event `down`, ringtone stops |
+| Type in the composer while ringing | Sound stops, badge stays, panel shows `quiet · typing` |
+| Stop typing for `quietAfterSec` with unread left | Ringtone resumes from stage 0 |
+| Send a reply | 45s grace before the ring can resume |
+| Click the composer without typing | No quiet window (unless stop-on-click is on) |
+| Type in the search box | No quiet window |
+| Go blind while quiet | Blind siren still fires |
 | Tab hidden / backgrounded | Still updates via live region |
 | Reload / restart Chrome | No double events (baseline re-read) |
 | Nav not found (other route) | `missing` + yellow warning, siren after `blindAfterSec` |
@@ -208,5 +241,7 @@ powercfg /change standby-timeout-ac 30
 
 - **Phase 3** — done: escalating blind alarm with its own siren, watchdog,
   snooze, priority over message alerts, collapsible popup.
-- **Phase 4** — quiet hours, per-channel switches, "quiet while I'm actively
-  replying", optional keep-awake helper, packaging for the Web Store.
+- **Phase 4** — done: quiet while actively replying (typing-detected, send
+  grace, blind alarm unaffected).
+- **Next** — quiet hours, per-channel switches, optional keep-awake helper,
+  packaging for the Web Store.

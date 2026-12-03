@@ -31,6 +31,10 @@ const DEFAULT_SETTINGS = {
   volume: 0.8,
   toast: true,
   openOnStartup: true,
+  quietWhileReplying: true,
+  quietAfterSec: 20,
+  quietGraceSec: 45,
+  stopOnComposerClick: false,
 };
 
 // aggressive by default; the popup exposes every value
@@ -63,6 +67,13 @@ const rt = {
   blindMaxed: false,
   messageWasAlerting: false,
   pendingMessage: false,
+
+  // quiet while replying: the content script sees the typing events, the
+  // background only enforces the result. `quietUntil` is an absolute
+  // deadline so a reloaded/crashed content script cannot mute the ring.
+  quiet: false,
+  quietReason: null,
+  quietUntil: 0,
 };
 
 /* ------------------------------------------------------------------ */
@@ -300,6 +311,49 @@ function timeoutToast(title, message) {
 }
 
 /* ------------------------------------------------------------------ */
+/* quiet while replying                                                */
+/* ------------------------------------------------------------------ */
+// Only the monitoring tab may quiet the alert. Other Business Suite tabs
+// (Home, Ads Manager, ...) also run the content script.
+function fromMonitorTab(sender) {
+  if (!sender || !sender.tab) return false;
+  return rt.tabId == null || sender.tab.id === rt.tabId;
+}
+
+function quietActive(now) {
+  const t = now || Date.now();
+  if (!rt.quiet) return false;
+  if (t >= rt.quietUntil) {
+    rt.quiet = false;
+    rt.quietReason = null;
+    rt.quietUntil = 0;
+    return false;
+  }
+  return true;
+}
+
+// Stop the sound without forgetting the message. A ring that already hit
+// its max time stays stopped, so typing later does not resurrect it.
+function suspendMessageForQuiet() {
+  if (rt.alertKind === 'message') {
+    rt.alertKind = null;
+    rt.messageWasAlerting = true;
+    toOffscreen({ type: 'mbs:stop' });
+    clearMessageNotification();
+  }
+  updateBadge();
+}
+
+async function resumeAfterQuiet() {
+  if (rt.blind) return;
+  if (rt.count > 0 && (rt.pendingMessage || rt.messageWasAlerting)) {
+    rt.pendingMessage = false;
+    rt.messageWasAlerting = false;
+    await startMessageAlert(rt.count);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* message alert                                                       */
 /* ------------------------------------------------------------------ */
 async function startMessageAlert(count, test) {
@@ -309,6 +363,13 @@ async function startMessageAlert(count, test) {
   // blind always wins: remember that a message is waiting
   if (rt.alertKind === 'blind' || (rt.blind && rt.blindSnoozeUntil > Date.now())) {
     rt.pendingMessage = true;
+    return;
+  }
+
+  // actively replying: keep the badge, remember the message, stay silent
+  if (quietActive()) {
+    rt.pendingMessage = true;
+    suspendMessageForQuiet();
     return;
   }
 
@@ -450,6 +511,15 @@ function pingTab(id) {
 }
 
 async function watchdogTick() {
+  // quiet is independent of the blind alarm: release a suspended message
+  // ring even when the blind alarm is turned off
+  if (rt.quiet && Date.now() >= rt.quietUntil) {
+    rt.quiet = false;
+    rt.quietReason = null;
+    rt.quietUntil = 0;
+    await resumeAfterQuiet();
+  }
+
   if (!rt.blindSettings.enabled) return;
 
   // re-alarm after a snooze or after the offscreen max time
@@ -535,6 +605,37 @@ async function handle(msg, sender) {
       return { ok: true, alerting: rt.alertKind !== null, alertKind: rt.alertKind };
     }
 
+    case 'mbs:quiet': {
+      if (!fromMonitorTab(sender)) return { ok: true, ignored: true };
+      const now = Date.now();
+      const until = Math.min(Number(msg.until) || 0, now + 10 * 60000);
+      rt.quiet = !!msg.quiet && until > now;
+      rt.quietReason = rt.quiet ? String(msg.reason || 'typing') : null;
+      rt.quietUntil = rt.quiet ? until : 0;
+
+      if (rt.quiet) {
+        // only a ring that is actually sounding becomes pending; a ring
+        // that already timed out must stay stopped
+        if (rt.alertKind === 'message') {
+          rt.pendingMessage = true;
+          suspendMessageForQuiet();
+        }
+      } else {
+        await resumeAfterQuiet();
+      }
+      return { ok: true, quiet: rt.quiet, quietUntil: rt.quietUntil };
+    }
+
+    case 'mbs:composerFocus': {
+      if (!fromMonitorTab(sender)) return { ok: true, ignored: true };
+      // optional: clicking into the composer stops the current ring, but
+      // focus alone never opens a quiet window (focus is not typing)
+      if (rt.settings.stopOnComposerClick && rt.alertKind === 'message') {
+        await stopMessageAlert();
+      }
+      return { ok: true, alerting: rt.alertKind !== null };
+    }
+
     case 'mbs:health': {
       if (sender && sender.tab) {
         rt.tabId = sender.tab.id;
@@ -559,6 +660,9 @@ async function handle(msg, sender) {
         blindSince: rt.blindSince,
         blindSnoozeUntil: rt.blindSnoozeUntil,
         blindMaxed: rt.blindMaxed,
+        quiet: rt.quiet,
+        quietReason: rt.quietReason,
+        quietUntil: rt.quietUntil,
         settings: rt.settings,
         blindSettings: rt.blindSettings,
       };
@@ -569,6 +673,13 @@ async function handle(msg, sender) {
       await saveSettings(section, msg.settings || {});
       if (section === 'blind' && !rt.blindSettings.enabled && rt.blind) {
         await stopBlind();
+      }
+      if (section === 'alert' && !rt.settings.quietWhileReplying) {
+        // turning the feature off must release anything it was holding
+        rt.quiet = false;
+        rt.quietReason = null;
+        rt.quietUntil = 0;
+        await resumeAfterQuiet();
       }
       if (rt.alertKind === 'message' && section === 'alert') {
         toOffscreen({ type: 'mbs:update', kind: 'message', settings: rt.settings });
@@ -625,6 +736,8 @@ async function handle(msg, sender) {
         );
       } else {
         rt.alertKind = null;
+        rt.pendingMessage = false;
+        rt.messageWasAlerting = false;
         clearMessageNotification();
         updateBadge();
         timeoutToast(

@@ -26,7 +26,7 @@
   if (window.__MBIA_READER__) return;
   window.__MBIA_READER__ = true;
 
-  const BUILD = '0.3.0';
+  const BUILD = '0.4.0';
   const HOST_ID = 'mbia-reader-host';
 
   const CFG = {
@@ -36,6 +36,7 @@
     mismatchCooldownMs: 60 * 1000,
     confirmDecreaseMs: 1500,
     healthHeartbeatMs: 60000,
+    quietPostMs: 500,
   };
 
   // only the fields the reader needs; the full blind settings live in the
@@ -52,6 +53,14 @@
     volume: 1,
     toast: true,
     snoozeMin: 5,
+  };
+
+  // mirrored from alertSettings so the quiet window updates live
+  const DEFAULT_ALERT = {
+    quietWhileReplying: true,
+    quietAfterSec: 20,
+    quietGraceSec: 45,
+    stopOnComposerClick: false,
   };
 
   /* ---------------------------------------------------------------- */
@@ -86,6 +95,7 @@
     pendingTimer: null,
     detectors: { A: 'unknown', B: 'unknown' },
     armed: false,
+    onInboxRoute: false,
     navFound: false,
     navTablist: null,
     lastScanAt: 0,
@@ -96,6 +106,16 @@
     blind: false,
     blindReason: null,
     blindSettings: Object.assign({}, DEFAULT_BLIND),
+    alertSettings: Object.assign({}, DEFAULT_ALERT),
+    lastInputAt: 0,
+    lastSendAt: 0,
+    lastComposerFocusAt: 0,
+    composerFocused: false,
+    quiet: false,
+    quietReason: null,
+    quietUntil: 0,
+    quietTimer: null,
+    lastQuietPostAt: 0,
     lossSince: 0,
     lossReason: null,
     lossTimer: null,
@@ -163,15 +183,28 @@
   // "blind after N seconds" threshold changes live, without a page reload.
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes.blindSettings) return;
-      const v = changes.blindSettings.newValue;
-      if (!v) return;
-      state.blindSettings = Object.assign({}, DEFAULT_BLIND, state.blindSettings, v);
-      if (state.lossTimer) {
-        clearTimeout(state.lossTimer);
-        state.lossTimer = null;
+      if (area !== 'local') return;
+
+      if (changes.blindSettings) {
+        const v = changes.blindSettings.newValue;
+        if (v) {
+          state.blindSettings = Object.assign({}, DEFAULT_BLIND, state.blindSettings, v);
+          if (state.lossTimer) {
+            clearTimeout(state.lossTimer);
+            state.lossTimer = null;
+          }
+          scan('settings');
+        }
       }
-      scan('settings');
+
+      if (changes.alertSettings) {
+        const v = changes.alertSettings.newValue;
+        if (v) {
+          state.alertSettings = Object.assign({}, DEFAULT_ALERT, state.alertSettings, v);
+          refreshQuiet();
+          dirty();
+        }
+      }
     });
   }
 
@@ -207,6 +240,161 @@
 
   function blindAfterMs() {
     return Math.max(1, Number(state.blindSettings.afterSec) || 5) * 1000;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* quiet while replying                                              */
+  /* ---------------------------------------------------------------- */
+  // Detection is deliberately narrow: only real input events inside the
+  // conversation composer count. Focus alone never opens a quiet window,
+  // because the composer can stay focused all day without typing.
+  const COMPOSER_SELECTOR = '[contenteditable]:not([contenteditable="false"]), textarea';
+
+  function quietEnabled() {
+    return state.alertSettings.quietWhileReplying !== false;
+  }
+
+  function quietAfterMs() {
+    return Math.max(5, Number(state.alertSettings.quietAfterSec) || 20) * 1000;
+  }
+
+  function quietGraceMs() {
+    return Math.max(0, Number(state.alertSettings.quietGraceSec) || 0) * 1000;
+  }
+
+  function quietDeadline(now) {
+    return Math.max(state.lastInputAt + quietAfterMs(), state.lastSendAt + quietGraceMs());
+  }
+
+  function composerOf(target) {
+    if (!target || typeof target.closest !== 'function') return null;
+    const el = target.closest(COMPOSER_SELECTOR);
+    if (!el) return null;
+    if (el.closest('[role="search"]')) return null;
+    if (el.matches('input')) return null;
+    const label = (
+      (el.getAttribute('aria-label') || '') +
+      ' ' +
+      (el.getAttribute('placeholder') || '') +
+      ' ' +
+      (el.getAttribute('data-testid') || '')
+    ).toLowerCase();
+    if (/search|comment|caption|write a post|post to/.test(label)) return null;
+    return el;
+  }
+
+  function postQuiet(quiet, reason, until) {
+    const now = Date.now();
+    // typing fires one event per keystroke; the deadline is ~20s away, so a
+    // short throttle keeps the background fresh without message spam
+    if (quiet && now - state.lastQuietPostAt < CFG.quietPostMs) return;
+    state.lastQuietPostAt = now;
+    postBg({ type: 'mbs:quiet', quiet, reason, until });
+  }
+
+  function scheduleQuietEnd() {
+    if (state.quietTimer) {
+      clearTimeout(state.quietTimer);
+      state.quietTimer = null;
+    }
+    if (!state.quiet) return;
+    const now = Date.now();
+    const until = quietDeadline(now);
+    if (until <= now) {
+      endQuiet('idle');
+      return;
+    }
+    state.quietUntil = until;
+    // a 15s heartbeat keeps the MV3 service worker from being suspended
+    // during a long send grace, and refreshes the absolute deadline
+    const delay = Math.min(until - now + 50, 15000);
+    state.quietTimer = setTimeout(() => {
+      state.quietTimer = null;
+      if (!state.quiet) return;
+      if (Date.now() >= quietDeadline(Date.now())) {
+        endQuiet('idle');
+        return;
+      }
+      state.lastQuietPostAt = 0;
+      postQuiet(true, state.quietReason, state.quietUntil);
+      scheduleQuietEnd();
+    }, delay);
+  }
+
+  function beginQuiet(reason) {
+    // only the armed inbox tab, while it is actually on the inbox route,
+    // may quiet the message alert
+    if (!state.armed || !state.onInboxRoute || !quietEnabled()) return;
+    const now = Date.now();
+    const wasQuiet = state.quiet;
+    if (!wasQuiet) state.lastQuietPostAt = 0; // always announce a new window
+    state.quiet = true;
+    state.quietReason = reason;
+    state.quietUntil = quietDeadline(now);
+    postQuiet(true, reason, state.quietUntil);
+    scheduleQuietEnd();
+    // do not re-render on every keystroke; only when the state changes
+    if (!wasQuiet) logEvent('quiet', 'Quiet · ' + reason);
+  }
+
+  function endQuiet(reason) {
+    if (!state.quiet) return;
+    state.quiet = false;
+    state.quietReason = null;
+    state.quietUntil = 0;
+    state.lastQuietPostAt = 0;
+    if (state.quietTimer) {
+      clearTimeout(state.quietTimer);
+      state.quietTimer = null;
+    }
+    postQuiet(false, reason || 'idle', 0);
+    logEvent('quiet', 'Alert resumed · ' + (reason || 'idle'));
+    dirty();
+  }
+
+  function refreshQuiet() {
+    if (!quietEnabled()) {
+      endQuiet('disabled');
+      return;
+    }
+    if (!state.quiet) return;
+    const now = Date.now();
+    const until = quietDeadline(now);
+    if (now >= until) {
+      endQuiet('idle');
+      return;
+    }
+    if (until !== state.quietUntil) {
+      state.quietUntil = until;
+      state.lastQuietPostAt = 0;
+      postQuiet(true, state.quietReason, until);
+    }
+    scheduleQuietEnd();
+  }
+
+  function noteTyping() {
+    state.lastInputAt = Date.now();
+    state.lastComposerFocusAt = state.lastInputAt;
+    beginQuiet('typing');
+  }
+
+  function markInput(target) {
+    if (!composerOf(target)) return;
+    noteTyping();
+  }
+
+  function markSend() {
+    state.lastSendAt = Date.now();
+    beginQuiet('send');
+  }
+
+  function noteComposerFocus() {
+    state.composerFocused = true;
+    state.lastComposerFocusAt = Date.now();
+    if (state.armed && state.onInboxRoute && state.alertSettings.stopOnComposerClick) {
+      postBg({ type: 'mbs:composerFocus' });
+    }
+    dirty();
   }
 
   // The nav can disappear and then the page can stop mutating. Without this
@@ -395,11 +583,12 @@
     const now = Date.now();
     state.lastScanAt = now;
     state.route = shortRoute();
+    state.onInboxRoute = /^inbox(\/|$)/.test(state.route);
     state.lastHref = location.href;
 
     // A tab only becomes a monitor once it has reached an inbox route, so
     // other Business Suite tabs (Home, Ads Manager, ...) stay quiet.
-    if (!state.armed && /^inbox(\/|$)/.test(state.route)) {
+    if (!state.armed && state.onInboxRoute) {
       state.armed = true;
       logEvent('init', 'Monitoring armed · ' + state.route);
     }
@@ -562,7 +751,10 @@
     }, CFG.safetyTickMs);
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) scan('visible');
+      if (!document.hidden) {
+        refreshQuiet();
+        scan('visible');
+      }
     });
     window.addEventListener('popstate', scheduleScan);
     window.addEventListener('hashchange', scheduleScan);
@@ -578,6 +770,80 @@
       ensurePopover();
       if (host.style.display === 'none') render();
     }, CFG.panelRescueMs);
+  }
+
+  // Capture phase: Meta/React often stops propagation, but we only observe
+  // and never preventDefault, so typing is not affected. `isTrusted` filters
+  // out text changes made by Meta's own scripts.
+  function attachQuietListeners() {
+    const onInput = (e) => {
+      if (!e.isTrusted) return;
+      markInput(e.target);
+    };
+    document.addEventListener('beforeinput', onInput, true);
+    document.addEventListener('input', onInput, true);
+    document.addEventListener('paste', onInput, true);
+    document.addEventListener('compositionend', onInput, true);
+
+    // Enter without Shift is treated as a send on this composer. It may only
+    // be a newline depending on the user's Meta setting, but the effect is
+    // just a longer grace window while they are still composing.
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (!e.isTrusted) return;
+        if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+        if (!composerOf(e.target)) return;
+        markSend();
+      },
+      true
+    );
+
+    // The Send control is not stable across Meta builds, so match the label
+    // and require recent composer focus to avoid other "Send" buttons.
+    document.addEventListener(
+      'click',
+      (e) => {
+        if (!e.isTrusted) return;
+        const el = e.target && e.target.closest ? e.target.closest('button, [role="button"]') : null;
+        if (!el) return;
+        const label = (
+          (el.getAttribute('aria-label') || '') +
+          ' ' +
+          (el.getAttribute('data-testid') || '') +
+          ' ' +
+          (el.textContent || '')
+        ).toLowerCase();
+        if (!/\bsend\b/.test(label)) return;
+        if (Date.now() - state.lastComposerFocusAt > 2 * 60000) return;
+        markSend();
+      },
+      true
+    );
+
+    // Focus is only diagnostics (and the optional stop-ring behavior); it
+    // must never start a quiet window by itself.
+    document.addEventListener(
+      'focusin',
+      (e) => {
+        if (!e.isTrusted) return;
+        if (!composerOf(e.target)) return;
+        noteComposerFocus();
+      },
+      true
+    );
+
+    document.addEventListener(
+      'focusout',
+      (e) => {
+        if (!composerOf(e.target)) return;
+        setTimeout(() => {
+          state.composerFocused = !!composerOf(document.activeElement);
+          dirty();
+        }, 0);
+      },
+      true
+    );
   }
 
   /* ---------------------------------------------------------------- */
@@ -631,7 +897,7 @@
     .log .t { color:#5b636d; }
     .log .up { color:#ff8a3d; }
     .log .warn, .log .blind { color:#d29922; }
-    .log .init { color:#58a6ff; }
+    .log .init, .log .quiet { color:#58a6ff; }
     .foot { display:flex; align-items:center; gap:6px; padding:0 9px 9px; }
     .hint { color:#5b636d; font-size:10px; }
   `;
@@ -674,12 +940,13 @@
             '<div class="k">last change</div><div class="v" data-ref="change">&#8212;</div>' +
             '<div class="k">last scan</div><div class="v" data-ref="scanAt">&#8212;</div>' +
             '<div class="k">blind</div><div class="v" data-ref="blind">&#8212;</div>' +
+            '<div class="k">quiet</div><div class="v" data-ref="quiet">&#8212;</div>' +
             '<div class="k">route</div><div class="v" data-ref="route">&#8212;</div>' +
           '</div>' +
           '<div class="log" data-ref="log"></div>' +
         '</div>' +
         '<div class="foot" data-ref="foot">' +
-          '<span class="hint">phase 3 &middot; reader + blind alarm &middot; drag the header</span>' +
+          '<span class="hint">phase 4 &middot; quiet while replying &middot; drag the header</span>' +
         '</div>' +
       '</div>';
 
@@ -844,6 +1111,18 @@
       els.blind.innerHTML = '<span class="ok">ok</span> &middot; alert after ' + rel(blindAfterMs());
     }
 
+    if (state.quiet) {
+      els.quiet.innerHTML =
+        '<span class="warnT">quiet ' +
+        rel(Math.max(0, state.quietUntil - Date.now())) +
+        '</span> &middot; ' +
+        escapeHtml(state.quietReason || 'typing');
+    } else {
+      els.quiet.innerHTML =
+        '<span class="ok">off</span>' +
+        (state.composerFocused ? ' &middot; composer focused' : '');
+    }
+
     els.route.innerHTML =
       (state.navFound ? '<span class="ok">✓</span> ' : '<span class="badT">✗</span> ') + (state.route || shortRoute());
 
@@ -899,6 +1178,7 @@
       source: state.source,
       fake: state.fake,
       armed: state.armed,
+      onInboxRoute: state.onInboxRoute,
       detectors: Object.assign({}, state.detectors),
       navFound: state.navFound,
       lastChangeAt: state.lastChangeAt,
@@ -911,6 +1191,12 @@
       lossSince: state.lossSince,
       lossReason: state.lossReason,
       simulatedUntil: state.simulatedUntil,
+      quiet: state.quiet,
+      quietReason: state.quietReason,
+      quietUntil: state.quietUntil,
+      quietAfterSec: Math.round(quietAfterMs() / 1000),
+      quietGraceSec: Math.round(quietGraceMs() / 1000),
+      composerFocused: state.composerFocused,
       route: state.route || shortRoute(),
       href: location.href,
       panelVisible: state.panelVisible,
@@ -968,6 +1254,26 @@
       scan('settings');
       return snapshot();
     },
+    setAlertSettings(next) {
+      state.alertSettings = Object.assign({}, DEFAULT_ALERT, next || {});
+      refreshQuiet();
+      dirty();
+      return snapshot();
+    },
+    // test hooks: the real path is driven by trusted DOM events, which jsdom
+    // cannot synthesize; these exercise the same state machine
+    simulateTyping() {
+      noteTyping();
+      return snapshot();
+    },
+    simulateSend() {
+      markSend();
+      return snapshot();
+    },
+    simulateComposerFocus() {
+      noteComposerFocus();
+      return snapshot();
+    },
     // run the real detectors against synthetic markup (edge-case tests
     // without touching the live page)
     probe(html) {
@@ -1013,6 +1319,9 @@
           case 'setBlindSettings':
             sendResponse({ ok: true, state: api.setBlindSettings(msg.settings) });
             break;
+          case 'setAlertSettings':
+            sendResponse({ ok: true, state: api.setAlertSettings(msg.settings) });
+            break;
           default:
             sendResponse({ ok: false, error: 'unknown message: ' + (msg && msg.type) });
         }
@@ -1032,6 +1341,7 @@
   async function boot() {
     const saved = await store.get([
       'blindSettings',
+      'alertSettings',
       'panelVisible',
       'collapsed',
       'panelPos',
@@ -1040,6 +1350,9 @@
     ]);
     if (saved.blindSettings && typeof saved.blindSettings === 'object') {
       state.blindSettings = Object.assign({}, DEFAULT_BLIND, saved.blindSettings);
+    }
+    if (saved.alertSettings && typeof saved.alertSettings === 'object') {
+      state.alertSettings = Object.assign({}, DEFAULT_ALERT, saved.alertSettings);
     }
     if (typeof saved.panelVisible === 'boolean') state.panelVisible = saved.panelVisible;
     if (typeof saved.collapsed === 'boolean') state.collapsed = saved.collapsed;
@@ -1058,6 +1371,7 @@
       logEvent('init', 'Last saved: ' + state.restored.count + ' unread @ ' + clock(state.restored.at));
     }
 
+    attachQuietListeners();
     attachObservers();
     scan('start');
     render();

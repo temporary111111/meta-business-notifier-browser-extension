@@ -123,7 +123,7 @@
   <header>
     <span class="dot" id="dot"></span>
     <span class="title">MBS Reader</span>
-    <span class="ver" id="ver">0.3.0</span>
+    <span class="ver" id="ver">0.4.0</span>
     <span class="sp"></span>
     <button id="focusTab" title="Show the monitoring tab">↗</button>
   </header>
@@ -195,6 +195,28 @@
           <label class="row" style="gap:6px;cursor:pointer">
             <input type="checkbox" id="openOnStartup" />
             <span>Buksan ang inbox tab pag-start ng Chrome</span>
+          </label>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="quietWhileReplying" />
+            <span>Quiet habang nagre-reply</span>
+          </label>
+        </div>
+        <div class="row">
+          <span class="k w74">Resume after</span>
+          <input type="number" id="quietAfterSec" min="5" max="300" step="1" />
+          <span class="hint">s walang type</span>
+        </div>
+        <div class="row">
+          <span class="k w74">Send grace</span>
+          <input type="number" id="quietGraceSec" min="0" max="300" step="1" />
+          <span class="hint">s pagkatapos mag-send</span>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="stopOnComposerClick" />
+            <span>Itigil ang ring pag-click sa composer</span>
           </label>
         </div>
         <div class="row">

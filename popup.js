@@ -162,6 +162,10 @@ function renderStatusLine() {
       parts.push('<span class="badT">tumutunog</span>');
     } else if (alertInfo && alertInfo.blind && alertInfo.blindSnoozeUntil > now) {
       parts.push('<span class="warnT">blind · snoozed</span>');
+    } else if (state.quiet) {
+      parts.push(
+        '<span class="warnT">quiet · ' + escapeHtml(state.quietReason || 'typing') + '</span>'
+      );
     } else {
       parts.push('alert idle');
     }
@@ -266,6 +270,10 @@ function readAlertForm() {
     volume: Math.max(0, Math.min(100, parseInt($('volume').value, 10) || 0)) / 100,
     toast: $('toastToggle').checked,
     openOnStartup: $('openOnStartup').checked,
+    quietWhileReplying: $('quietWhileReplying').checked,
+    quietAfterSec: Math.max(5, parseInt($('quietAfterSec').value, 10) || 20),
+    quietGraceSec: Math.max(0, parseInt($('quietGraceSec').value, 10) || 0),
+    stopOnComposerClick: $('stopOnComposerClick').checked,
   };
 }
 
@@ -281,6 +289,10 @@ function fillAlertForm(s) {
   $('volLabel').textContent = vol + '%';
   $('toastToggle').checked = s.toast !== false;
   $('openOnStartup').checked = s.openOnStartup !== false;
+  $('quietWhileReplying').checked = s.quietWhileReplying !== false;
+  $('quietAfterSec').value = s.quietAfterSec != null ? s.quietAfterSec : 20;
+  $('quietGraceSec').value = s.quietGraceSec != null ? s.quietGraceSec : 45;
+  $('stopOnComposerClick').checked = !!s.stopOnComposerClick;
   alertFormLoaded = true;
   updateSummaries();
 }
@@ -300,6 +312,8 @@ function renderAlert(info) {
       ? '<span class="ringing">● tumutunog</span>'
       : info.alertKind === 'blind'
       ? '<span class="warnT">blind ang priority</span>'
+      : state && state.quiet
+      ? '<span class="warnT">quiet · ' + escapeHtml(state.quietReason || 'typing') + '</span>'
       : 'idle';
 
   $('testSound').disabled = !!info.alerting;
@@ -412,8 +426,12 @@ function renderBlind(info) {
 /* save (debounced per section)                                        */
 /* ------------------------------------------------------------------ */
 async function saveAlert() {
-  const res = await sendBg({ type: 'mbs:setSettings', section: 'alert', settings: readAlertForm() });
+  const settings = readAlertForm();
+  const res = await sendBg({ type: 'mbs:setSettings', section: 'alert', settings });
   if (res && res.ok) alertInfo = Object.assign({}, alertInfo, { settings: res.settings });
+  // mirror the quiet window in the content script immediately, even if the
+  // storage event is delayed while the tab is busy
+  if (monitorTab) call({ type: 'setAlertSettings', settings }).catch(() => {});
 }
 
 async function saveBlind() {
@@ -523,7 +541,19 @@ $('resetPanel').addEventListener('click', () =>
 );
 
 /* message alert */
-['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin', 'toastToggle', 'openOnStartup'].forEach((id) => {
+[
+  'soundSel',
+  'ringSec',
+  'pauseSec',
+  'escalateMin',
+  'maxRingMin',
+  'toastToggle',
+  'openOnStartup',
+  'quietWhileReplying',
+  'quietAfterSec',
+  'quietGraceSec',
+  'stopOnComposerClick',
+].forEach((id) => {
   $(id).addEventListener('change', () => {
     updateSummaries();
     scheduleAlertSave();
