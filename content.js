@@ -1,9 +1,9 @@
 /* ------------------------------------------------------------------
- * MBS Reader — Phase 1
+ * MBS Reader — content reader + health reporter
  *
- * Goal: read the unread-message count from the Meta Business Suite inbox
- * nav reliably, and prove it is reliable. This phase does NOT make any
- * sound or notification.
+ * Reads the unread-message count from the Meta Business Suite inbox nav
+ * reliably, and reports whether it can still read it. The content script
+ * makes no sound itself: the background/offscreen alert engine owns audio.
  *
  * The primary signal is the accessibility live region that Meta itself
  * updates when a new message arrives:
@@ -26,7 +26,7 @@
   if (window.__MBIA_READER__) return;
   window.__MBIA_READER__ = true;
 
-  const BUILD = '0.2.0';
+  const BUILD = '0.3.0';
   const HOST_ID = 'mbia-reader-host';
 
   const CFG = {
@@ -35,6 +35,23 @@
     panelRescueMs: 4000,
     mismatchCooldownMs: 60 * 1000,
     confirmDecreaseMs: 1500,
+    healthHeartbeatMs: 60000,
+  };
+
+  // only the fields the reader needs; the full blind settings live in the
+  // background (and are mirrored here through chrome.storage)
+  const DEFAULT_BLIND = {
+    enabled: true,
+    afterSec: 5,
+    repeatSec: 4,
+    escalateAfterSec: 20,
+    escalateRepeatSec: 2,
+    continuousAfterSec: 60,
+    maxMin: 0,
+    sound: 'siren',
+    volume: 1,
+    toast: true,
+    snoozeMin: 5,
   };
 
   /* ---------------------------------------------------------------- */
@@ -77,8 +94,14 @@
     lastChangeAt: 0,
     blindGapMs: 0,
     blind: false,
-    blindLogged: false,
-    blindMs: 5 * 60 * 1000,
+    blindReason: null,
+    blindSettings: Object.assign({}, DEFAULT_BLIND),
+    lossSince: 0,
+    lossReason: null,
+    lossTimer: null,
+    probeTimer: null,
+    mismatchSince: 0,
+    simulatedUntil: 0,
     panelVisible: true,
     collapsed: false,
     panelPos: null,
@@ -136,16 +159,125 @@
     }
   }
 
+  // The popup edits blind settings in the background; mirror them here so the
+  // "blind after N seconds" threshold changes live, without a page reload.
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes.blindSettings) return;
+      const v = changes.blindSettings.newValue;
+      if (!v) return;
+      state.blindSettings = Object.assign({}, DEFAULT_BLIND, state.blindSettings, v);
+      if (state.lossTimer) {
+        clearTimeout(state.lossTimer);
+        state.lossTimer = null;
+      }
+      scan('settings');
+    });
+  }
+
   function postHealth(now) {
     state.lastHealthAt = now;
     postBg({
       type: 'mbs:health',
       blind: !!state.blind,
+      reason: state.blindReason,
       count: state.count,
       gapMs: state.blindGapMs,
       armed: !!state.armed,
       at: now,
     });
+  }
+
+  function reasonLabel(reason) {
+    switch (reason) {
+      case 'nav-missing':
+        return 'Nawala ang inbox nav';
+      case 'not-inbox':
+        return 'Naka-navigate palayo ang tab';
+      case 'mismatch':
+        return 'Hindi magkasundo ang detectors';
+      case 'frozen':
+        return 'Hindi nagre-report ang tab';
+      case 'simulated':
+        return 'Simulated blind (test)';
+      default:
+        return 'Hindi makabasa';
+    }
+  }
+
+  function blindAfterMs() {
+    return Math.max(1, Number(state.blindSettings.afterSec) || 5) * 1000;
+  }
+
+  // The nav can disappear and then the page can stop mutating. Without this
+  // timer the 1s blind threshold would wait for the next 5s safety tick.
+  function armLossCheck(delayMs) {
+    if (state.lossTimer) return;
+    state.lossTimer = setTimeout(() => {
+      state.lossTimer = null;
+      if (state.lossSince || state.simulatedUntil || state.mismatchSince) scan('loss-tick');
+    }, Math.max(100, delayMs));
+  }
+
+  // The panel warns the instant a signal is lost (yellow), then turns red and
+  // tells the background to ring once the loss survives `blindSettings.afterSec`.
+  function setLoss(reason, now) {
+    if (!state.lossSince || state.lossReason !== reason) {
+      state.lossSince = now;
+      state.lossReason = reason;
+      if (state.lossTimer) {
+        clearTimeout(state.lossTimer);
+        state.lossTimer = null;
+      }
+      logEvent('warn', 'Warning: ' + reasonLabel(reason));
+    }
+
+    const gap = now - state.lossSince;
+    state.blindGapMs = gap;
+    const shouldBlind = gap >= blindAfterMs();
+
+    if (shouldBlind !== state.blind || (shouldBlind && state.blindReason !== reason)) {
+      state.blind = shouldBlind;
+      state.blindReason = shouldBlind ? reason : null;
+      logEvent(
+        shouldBlind ? 'blind' : 'warn',
+        shouldBlind
+          ? 'BLIND — ' + reasonLabel(reason) + ' (' + rel(gap) + ')'
+          : 'Signal warning cleared'
+      );
+      postHealth(now);
+    } else if (!state.lastHealthAt || now - state.lastHealthAt > CFG.healthHeartbeatMs) {
+      postHealth(now);
+    }
+
+    if (!shouldBlind) armLossCheck(blindAfterMs() - gap + 50);
+    dirty();
+  }
+
+  function clearLoss(now) {
+    const wasBlind = state.blind;
+    const hadLoss = !!state.lossSince;
+
+    state.lossSince = 0;
+    state.lossReason = null;
+    state.blindGapMs = 0;
+    state.lastHealthyAt = now;
+    if (state.lossTimer && !state.mismatchSince) {
+      clearTimeout(state.lossTimer);
+      state.lossTimer = null;
+    }
+
+    if (wasBlind) {
+      state.blind = false;
+      state.blindReason = null;
+      logEvent('ok', 'Bumalik ang signal');
+    } else if (hadLoss) {
+      logEvent('ok', 'Bumalik ang signal');
+    }
+
+    if (wasBlind || hadLoss || !state.lastHealthAt || now - state.lastHealthAt > CFG.healthHeartbeatMs) {
+      postHealth(now);
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -259,23 +391,6 @@
     commitCount(value, source, now);
   }
 
-  function updateBlind(now) {
-    const ref = state.lastHealthyAt || state.startedAt;
-    const gap = now - ref;
-    state.blindGapMs = gap;
-    const blind = gap > state.blindMs;
-    if (blind && !state.blind) {
-      state.blind = true;
-      state.blindLogged = true;
-      logEvent('blind', 'BLIND — walang nabasa for ' + rel(gap));
-      postHealth(now);
-    } else if (!blind && state.blind) {
-      state.blind = false;
-      logEvent('ok', 'Bumalik ang signal');
-      postHealth(now);
-    }
-  }
-
   function scan(trigger) {
     const now = Date.now();
     state.lastScanAt = now;
@@ -295,6 +410,17 @@
       return;
     }
 
+    // test hook: pretend the inbox is unreadable for a while, so the whole
+    // blind escalation can be validated without touching the Meta page
+    if (state.simulatedUntil) {
+      if (now < state.simulatedUntil) {
+        setLoss('simulated', now);
+        return;
+      }
+      state.simulatedUntil = 0;
+      logEvent('ok', 'Simulation ended');
+    }
+
     const nav = findNav();
     state.navFound = !!nav.link;
     state.navTablist = nav.tablist || null;
@@ -305,12 +431,10 @@
         state.detectors.B = 'missing';
         logEvent('warn', 'Walang inbox nav sa route na ito (' + state.route + ')');
       }
-      updateBlind(now);
+      setLoss(/^inbox(\/|$)/.test(state.route) ? 'nav-missing' : 'not-inbox', now);
       dirty();
       return;
     }
-
-    state.lastHealthyAt = now;
 
     const a = readA(nav.link);
     const b = readB(nav.link);
@@ -318,14 +442,30 @@
     state.detectors.A = a.ok ? 'ok' : 'fail';
     state.detectors.B = b.ok ? 'ok' : 'empty';
 
-    // cross-check the two independent readings
-    if (a.ok && b.ok && a.value !== b.value) {
+    // cross-check the two independent readings. A transient mismatch is a
+    // normal render artifact; only a persistent one means we cannot trust
+    // the count, so that becomes a blind reason.
+    const mismatch = a.ok && b.ok && a.value !== b.value;
+    if (mismatch) {
+      if (!state.mismatchSince) state.mismatchSince = now;
+      armLossCheck(blindAfterMs() - (now - state.mismatchSince) + 50);
       const sig = a.value + '/' + b.value;
       if (state.lastMismatch !== sig || now - state.lastMismatchAt > CFG.mismatchCooldownMs) {
         state.lastMismatch = sig;
         state.lastMismatchAt = now;
         logEvent('warn', 'Detector mismatch: A=' + a.value + ' B=' + b.value);
       }
+      if (now - state.mismatchSince >= blindAfterMs()) {
+        if (!state.lossSince || state.lossReason !== 'mismatch') {
+          state.lossSince = state.mismatchSince;
+          state.lossReason = 'mismatch';
+        }
+        setLoss('mismatch', now);
+        dirty();
+        return;
+      }
+    } else {
+      state.mismatchSince = 0;
     }
 
     let value;
@@ -345,8 +485,7 @@
     }
 
     applyCount(value, source, now);
-    updateBlind(now);
-    if (now - state.lastHealthAt > 60000) postHealth(now);
+    clearLoss(now);
     dirty();
   }
 
@@ -397,9 +536,19 @@
       }
 
       // nav lost (route change or re-render): probe at most once a second.
-      // the page keeps mutating while it loads, so no timer is needed.
+      // the page keeps mutating while it loads, so no timer is needed for the
+      // normal case; a single mutation still gets a retry if it lands inside
+      // the 1s window.
       const now = Date.now();
-      if (now - lastBlindProbe < 1000) return;
+      if (now - lastBlindProbe < 1000) {
+        if (!state.probeTimer) {
+          state.probeTimer = setTimeout(() => {
+            state.probeTimer = null;
+            scheduleScan();
+          }, 1000 - (now - lastBlindProbe) + 20);
+        }
+        return;
+      }
       lastBlindProbe = now;
       scheduleScan();
     });
@@ -448,6 +597,8 @@
       width: 292px; overflow: hidden; user-select: none;
       box-shadow: 0 10px 30px rgba(0,0,0,.45);
     }
+    .wrap.warn { border-color: #d29922; }
+    .wrap.alarm { border-color: #f85149; box-shadow: 0 0 0 2px rgba(248,81,73,.35), 0 10px 30px rgba(0,0,0,.45); }
     .hd { display:flex; align-items:center; gap:6px; padding:7px 9px; background:#1c2126; border-bottom:1px solid #2b3138; cursor:grab; }
     .hd:active { cursor:grabbing; }
     .hcount { display:none; font-weight:700; color:#ff8a3d; }
@@ -528,7 +679,7 @@
           '<div class="log" data-ref="log"></div>' +
         '</div>' +
         '<div class="foot" data-ref="foot">' +
-          '<span class="hint">phase 2 &middot; reader + alert &middot; drag the header to move</span>' +
+          '<span class="hint">phase 3 &middot; reader + blind alarm &middot; drag the header</span>' +
         '</div>' +
       '</div>';
 
@@ -644,10 +795,12 @@
     ensurePopover();
 
     els.wrap.classList.toggle('collapsed', state.collapsed);
+    els.wrap.classList.toggle('alarm', !!state.blind);
+    els.wrap.classList.toggle('warn', !state.blind && !!state.lossSince);
     els.collapse.innerHTML = state.collapsed ? '&#43;' : '&#8211;';
-    els.hcount.textContent = state.count === null ? '–' : String(state.count);
+    els.hcount.textContent = state.blind ? '!' : state.count === null ? '–' : String(state.count);
 
-    const status = state.blind ? 'bad' : !state.navFound ? 'warn' : 'ok';
+    const status = state.blind ? 'bad' : state.lossSince || !state.navFound ? 'warn' : 'ok';
     els.dot.className = 'dot ' + status;
 
     els.num.textContent = state.count === null ? '–' : String(state.count);
@@ -675,9 +828,20 @@
     els.scanAt.textContent = state.lastScanAt ? rel(Date.now() - state.lastScanAt) + ' ago' : '—';
 
     if (state.blind) {
-      els.blind.innerHTML = '<span class="badT">BLIND ' + rel(state.blindGapMs) + '</span>';
+      els.blind.innerHTML =
+        '<span class="badT">BLIND ' +
+        rel(state.blindGapMs) +
+        '</span> · ' +
+        escapeHtml(reasonLabel(state.blindReason));
+    } else if (state.lossSince) {
+      const left = Math.max(0, blindAfterMs() - (Date.now() - state.lossSince));
+      els.blind.innerHTML =
+        '<span class="warnT">warning ' +
+        rel(left) +
+        '</span> · ' +
+        escapeHtml(reasonLabel(state.lossReason));
     } else {
-      els.blind.innerHTML = '<span class="ok">ok</span> ' + rel(state.blindGapMs) + ' / ' + rel(state.blindMs);
+      els.blind.innerHTML = '<span class="ok">ok</span> &middot; alert after ' + rel(blindAfterMs());
     }
 
     els.route.innerHTML =
@@ -740,8 +904,13 @@
       lastChangeAt: state.lastChangeAt,
       lastScanAt: state.lastScanAt,
       blind: state.blind,
+      blindReason: state.blindReason,
       blindGapMs: state.blindGapMs,
-      blindMs: state.blindMs,
+      blindMs: blindAfterMs(),
+      blindAfterSec: Math.round(blindAfterMs() / 1000),
+      lossSince: state.lossSince,
+      lossReason: state.lossReason,
+      simulatedUntil: state.simulatedUntil,
       route: state.route || shortRoute(),
       href: location.href,
       panelVisible: state.panelVisible,
@@ -778,12 +947,25 @@
       render();
       return snapshot();
     },
-    setBlindMs(ms) {
-      const v = Math.max(15000, Number(ms) || 0);
-      state.blindMs = v;
-      store.set({ blindMs: v });
-      updateBlind(Date.now());
-      dirty();
+    simulateBlind(ms) {
+      const dur = Math.max(1000, Math.min(30 * 60 * 1000, Number(ms) || 30000));
+      state.simulatedUntil = Date.now() + dur;
+      if (!state.lossSince) {
+        state.lossSince = Date.now();
+        state.lossReason = 'simulated';
+      }
+      logEvent('warn', 'Simulated blind for ' + rel(dur));
+      scan('simulate');
+      setTimeout(() => scan('simulate-end'), dur + 300);
+      return snapshot();
+    },
+    setBlindSettings(next) {
+      state.blindSettings = Object.assign({}, DEFAULT_BLIND, next || {});
+      if (state.lossTimer) {
+        clearTimeout(state.lossTimer);
+        state.lossTimer = null;
+      }
+      scan('settings');
       return snapshot();
     },
     // run the real detectors against synthetic markup (edge-case tests
@@ -823,7 +1005,13 @@
             sendResponse({ ok: true, state: api.resetPanel() });
             break;
           case 'setBlindMs':
-            sendResponse({ ok: true, state: api.setBlindMs(msg.value) });
+            sendResponse({ ok: false, error: 'removed: use blindSettings.afterSec' });
+            break;
+          case 'simulateBlind':
+            sendResponse({ ok: true, state: api.simulateBlind(msg.durationMs) });
+            break;
+          case 'setBlindSettings':
+            sendResponse({ ok: true, state: api.setBlindSettings(msg.settings) });
             break;
           default:
             sendResponse({ ok: false, error: 'unknown message: ' + (msg && msg.type) });
@@ -842,8 +1030,17 @@
   /* boot                                                              */
   /* ---------------------------------------------------------------- */
   async function boot() {
-    const saved = await store.get(['blindMs', 'panelVisible', 'collapsed', 'panelPos', 'lastCount', 'lastCountAt']);
-    if (typeof saved.blindMs === 'number' && saved.blindMs > 0) state.blindMs = saved.blindMs;
+    const saved = await store.get([
+      'blindSettings',
+      'panelVisible',
+      'collapsed',
+      'panelPos',
+      'lastCount',
+      'lastCountAt',
+    ]);
+    if (saved.blindSettings && typeof saved.blindSettings === 'object') {
+      state.blindSettings = Object.assign({}, DEFAULT_BLIND, saved.blindSettings);
+    }
     if (typeof saved.panelVisible === 'boolean') state.panelVisible = saved.panelVisible;
     if (typeof saved.collapsed === 'boolean') state.collapsed = saved.collapsed;
     if (saved.panelPos && typeof saved.panelPos.left === 'number' && typeof saved.panelPos.top === 'number') {

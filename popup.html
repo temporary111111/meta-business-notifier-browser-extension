@@ -37,39 +37,72 @@
   .ver { color: var(--dim); }
   .sp { flex: 1; }
 
-  .body { padding: 12px; display: grid; gap: 12px; }
+  .body { padding: 10px 12px 12px; display: grid; gap: 9px; }
+  .status {
+    border: 1px solid var(--line); border-radius: 7px;
+    background: #101317; padding: 6px 8px; color: var(--muted);
+    display: flex; gap: 6px; align-items: center; flex-wrap: wrap;
+  }
+  .sep { color: var(--dim); }
+
   .count { display: flex; align-items: baseline; gap: 8px; }
   .num { font-size: 30px; font-weight: 700; line-height: 1; }
   .num.hot { color: var(--accent); }
   .unit { color: var(--muted); }
   .delta { color: var(--accent); font-weight: 700; margin-left: auto; }
+  .route { color: var(--dim); font-size: 11px; margin-top: 2px; }
 
-  .grid { display: grid; grid-template-columns: 78px 1fr; gap: 3px 8px; }
+  .alertrow {
+    display: flex; gap: 8px; align-items: center;
+    border: 1px solid #5a2326; background: #2a1618;
+    border-radius: 7px; padding: 7px 8px;
+  }
+
   .k { color: var(--muted); }
-  .v { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ok { color: var(--ok); }
   .warnT { color: var(--warn); }
   .badT { color: var(--bad); }
 
-  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: grid; gap: 8px; }
-  .card h3 { margin: 0; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+  details.card { border: 1px solid var(--line); border-radius: 8px; }
+  details.card > summary {
+    list-style: none; cursor: pointer; padding: 8px 10px;
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11px; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--muted); font-weight: 700;
+  }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card > summary::before { content: '▸'; color: var(--dim); font-size: 10px; }
+  details.card[open] > summary::before { content: '▾'; }
+  details.card[open] > summary { border-bottom: 1px solid var(--line); }
+  details.card > summary .meta {
+    margin-left: auto; color: var(--dim); text-transform: none;
+    letter-spacing: 0; font-weight: 400;
+  }
+  details.card > .inner { padding: 9px 10px 10px; display: grid; gap: 7px; }
+
   .row { display: flex; gap: 6px; align-items: center; }
+  .row .w96 { width: 96px; flex: none; }
+  .row .w74 { width: 74px; flex: none; }
+  .row .w40 { width: 40px; flex: none; }
   input[type="number"] {
-    width: 72px; padding: 4px 6px; border-radius: 5px;
-    border: 1px solid var(--line); background: #0f1215; color: var(--fg);
-    font: inherit;
+    width: 58px; padding: 4px 5px; border-radius: 5px;
+    border: 1px solid var(--line); background: #0f1215; color: var(--fg); font: inherit;
   }
   select {
     padding: 4px 6px; border-radius: 5px; border: 1px solid var(--line);
-    background: #0f1215; color: var(--fg); font: inherit; flex: 1;
+    background: #0f1215; color: var(--fg); font: inherit; flex: 1; min-width: 0;
   }
+  input[type="range"] { accent-color: var(--accent); flex: 1; min-width: 0; }
+  input[type="checkbox"] { accent-color: var(--accent); }
   button {
     font: inherit; color: var(--fg); background: #262c33; border: 1px solid #363d45;
-    border-radius: 5px; padding: 4px 9px; cursor: pointer;
+    border-radius: 5px; padding: 4px 8px; cursor: pointer;
   }
   button:hover { background: #2f373f; }
   button.primary { background: #1f6feb; border-color: #1f6feb; }
   button.primary:hover { background: #2a7bf5; }
+  button.danger { background: #7f1d1d; border-color: #a02a2d; }
+  button.danger:hover { background: #922424; }
   button:disabled { opacity: .45; cursor: default; }
 
   .hint { color: var(--dim); font-size: 11px; }
@@ -80,30 +113,17 @@
   .events .warn, .events .blind { color: var(--warn); }
   .events .init { color: #58a6ff; }
 
-  details.card { padding: 0; }
-  details.card > summary {
-    list-style: none; cursor: pointer; padding: 10px;
-    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
-    color: var(--muted); font-weight: 700;
-  }
-  details.card > summary::-webkit-details-marker { display: none; }
-  details.card > summary::before { content: '▸ '; color: var(--dim); }
-  details.card[open] > summary::before { content: '▾ '; }
-  details.card > .inner { padding: 0 10px 10px; display: grid; gap: 8px; }
-  details.card[open] > summary { border-bottom: 1px solid var(--line); }
-  input[type="range"] { accent-color: var(--accent); }
-  details.card input[type="number"] { width: 58px; }
   .ringing { color: var(--bad); font-weight: 700; }
-
   .empty { padding: 16px 12px; display: grid; gap: 10px; }
   .hidden { display: none !important; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
   <header>
     <span class="dot" id="dot"></span>
     <span class="title">MBS Reader</span>
-    <span class="ver" id="ver">0.2.0</span>
+    <span class="ver" id="ver">0.3.0</span>
     <span class="sp"></span>
     <button id="focusTab" title="Show the monitoring tab">↗</button>
   </header>
@@ -115,112 +135,182 @@
   </div>
 
   <div id="main" class="body">
+    <div class="status" id="statusLine"><span>—</span></div>
+
     <div>
       <div class="count">
         <span class="num" id="num">–</span>
         <span class="unit">unread</span>
         <span class="delta" id="delta"></span>
       </div>
-      <div class="hint" id="routeLine">—</div>
+      <div class="route" id="routeLine">—</div>
     </div>
 
-    <div class="grid">
-      <div class="k">source</div><div class="v" id="source">—</div>
-      <div class="k">detectors</div><div class="v" id="detectors">—</div>
-      <div class="k">last change</div><div class="v" id="change">—</div>
-      <div class="k">last scan</div><div class="v" id="scanAt">—</div>
-      <div class="k">blind</div><div class="v" id="blind">—</div>
+    <div class="alertrow" id="alertRow" hidden>
+      <button id="stopAlert" class="danger">Stop alert</button>
+      <span class="hint" id="stopHint"></span>
     </div>
 
-    <div class="card">
-      <h3>Simulator</h3>
-      <div class="row">
-        <input type="number" id="fakeValue" min="0" max="999" value="1" />
-        <button id="fakeSet">Set</button>
-        <button id="fakeBump">+1</button>
-        <button id="fakeClear">Clear</button>
+    <details class="card" id="alertCard">
+      <summary>Alert <span class="meta" id="alertMeta">—</span></summary>
+      <div class="inner">
+        <div class="row">
+          <span class="k w74">Ringtone</span>
+          <select id="soundSel">
+            <option value="dingdong">Ding-dong</option>
+            <option value="beep">Beep</option>
+            <option value="klaxon">Klaxon</option>
+          </select>
+        </div>
+        <div class="row">
+          <span class="k w40">Ring</span>
+          <input type="number" id="ringSec" min="0.3" max="30" step="0.5" />
+          <span class="hint">s</span>
+          <span class="k w40" style="margin-left:8px">Pause</span>
+          <input type="number" id="pauseSec" min="1" max="300" step="1" />
+          <span class="hint">s</span>
+        </div>
+        <div class="row">
+          <span class="k w74">Escalate</span>
+          <input type="number" id="escalateMin" min="0" max="120" step="1" />
+          <span class="hint">min &middot; 0 = never</span>
+        </div>
+        <div class="row">
+          <span class="k w74">Max ring</span>
+          <input type="number" id="maxRingMin" min="0" max="600" step="1" />
+          <span class="hint">min &middot; 0 = walang hanggan</span>
+        </div>
+        <div class="row">
+          <span class="k w74">Volume</span>
+          <input type="range" id="volume" min="0" max="100" step="5" />
+          <span class="hint" id="volLabel" style="width:34px;text-align:right">80%</span>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="toastToggle" />
+            <span>Toast notification</span>
+          </label>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="openOnStartup" />
+            <span>Buksan ang inbox tab pag-start ng Chrome</span>
+          </label>
+        </div>
+        <div class="row">
+          <button id="testSound">Test sound</button>
+          <span class="sp"></span>
+          <span class="hint" id="alertState">idle</span>
+        </div>
+        <div class="hint">Tumutunog hanggang bumaba sa 0 ang unread, maabot ang max, o i-stop mo.</div>
       </div>
-      <div class="hint" id="fakeState">Walang simulation. Live ang binabasa.</div>
-    </div>
+    </details>
 
-    <div class="card">
-      <h3>Reader settings</h3>
-      <div class="row">
-        <span class="k">Blind alarm</span>
-        <select id="blindSelect">
-          <option value="60000">1 min (sobrang aggressive)</option>
-          <option value="180000">3 min</option>
-          <option value="300000">5 min (aggressive)</option>
-          <option value="900000">15 min</option>
-        </select>
+    <details class="card" id="blindCard">
+      <summary>Blind alarm <span class="meta" id="blindMeta">—</span></summary>
+      <div class="inner">
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="blindEnabled" />
+            <span>I-enable ang blind alarm</span>
+          </label>
+        </div>
+        <div class="row">
+          <span class="k w96">Blind after</span>
+          <input type="number" id="blindAfterSec" min="1" max="600" step="1" />
+          <span class="hint">seconds bago tumunog</span>
+        </div>
+        <div class="row">
+          <span class="k w96">Repeat every</span>
+          <input type="number" id="blindRepeatSec" min="1" max="300" step="1" />
+          <span class="hint">seconds</span>
+        </div>
+        <div class="row">
+          <span class="k w96">Escalate after</span>
+          <input type="number" id="blindEscAfterSec" min="1" max="600" step="1" />
+          <span class="hint">s &rarr; every</span>
+          <input type="number" id="blindEscRepeatSec" min="1" max="60" step="1" />
+          <span class="hint">s</span>
+        </div>
+        <div class="row">
+          <span class="k w96">Continuous after</span>
+          <input type="number" id="blindContinuousSec" min="0" max="3600" step="5" />
+          <span class="hint">s &middot; 0 = never</span>
+        </div>
+        <div class="row">
+          <span class="k w96">Max alarm</span>
+          <input type="number" id="blindMaxMin" min="0" max="600" step="1" />
+          <span class="hint">min &middot; 0 = walang hanggan</span>
+        </div>
+        <div class="row">
+          <span class="k w96">Sound</span>
+          <select id="blindSoundSel">
+            <option value="siren">Siren (iba sa message)</option>
+            <option value="klaxon">Klaxon</option>
+            <option value="beep">Beep</option>
+            <option value="dingdong">Ding-dong</option>
+          </select>
+        </div>
+        <div class="row">
+          <span class="k w96">Volume</span>
+          <input type="range" id="blindVolume" min="0" max="100" step="5" />
+          <span class="hint" id="blindVolLabel" style="width:34px;text-align:right">100%</span>
+        </div>
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="blindToast" />
+            <span>Toast notification</span>
+          </label>
+        </div>
+        <div class="row">
+          <button id="testBlind">Test siren</button>
+          <button id="simBlind">Sim 30s</button>
+          <button id="simBlindFull">Sim full</button>
+        </div>
+        <div class="row">
+          <span class="hint">Status</span>
+          <span class="hint" id="blindState" style="margin-left:auto">ok</span>
+        </div>
+        <div class="hint">Hiwalay ang tunog at volume sa message alert. Siren ang default para makilala agad.</div>
       </div>
-      <div class="row">
-        <label class="row" style="gap:6px; cursor:pointer">
-          <input type="checkbox" id="panelToggle" />
-          <span>Ipakita ang panel sa page</span>
-        </label>
-      </div>
-      <div class="row">
-        <button id="forceScan">Force scan</button>
-        <button id="resetPanel">Reset panel</button>
-      </div>
-    </div>
+    </details>
 
-    <div class="card">
-      <h3>Events</h3>
-      <div class="events" id="events"><div class="t">wala pa</div></div>
-    </div>
+    <details class="card" id="readerCard">
+      <summary>Reader <span class="meta" id="readerMeta">—</span></summary>
+      <div class="inner">
+        <div class="row">
+          <label class="row" style="gap:6px;cursor:pointer">
+            <input type="checkbox" id="panelToggle" />
+            <span>Ipakita ang panel sa page</span>
+          </label>
+        </div>
+        <div class="row">
+          <button id="forceScan">Force scan</button>
+          <button id="resetPanel">Reset panel</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="card" id="simCard">
+      <summary>Simulator <span class="meta" id="simMeta">live</span></summary>
+      <div class="inner">
+        <div class="row">
+          <input type="number" id="fakeValue" min="0" max="999" value="1" />
+          <button id="fakeSet">Set</button>
+          <button id="fakeBump">+1</button>
+          <button id="fakeClear">Clear</button>
+        </div>
+        <div class="hint" id="fakeState">Walang simulation. Live ang binabasa.</div>
+      </div>
+    </details>
+
+    <details class="card" id="eventsCard">
+      <summary>Events <span class="meta" id="eventsMeta">0</span></summary>
+      <div class="inner">
+        <div class="events" id="events"><div class="t">wala pa</div></div>
+      </div>
+    </details>
   </div>
-
-  <details class="card" id="alertCard" style="margin:0 12px 12px" open>
-    <summary>Alert</summary>
-    <div class="inner">
-      <div class="row">
-        <span class="k" style="width:74px">Ringtone</span>
-        <select id="soundSel">
-          <option value="dingdong">Ding-dong</option>
-          <option value="beep">Beep</option>
-          <option value="klaxon">Klaxon</option>
-        </select>
-      </div>
-      <div class="row">
-        <span class="k" style="width:40px">Ring</span>
-        <input type="number" id="ringSec" min="0.3" max="30" step="0.5" />
-        <span class="hint">s</span>
-        <span class="k" style="width:44px;margin-left:8px">Pause</span>
-        <input type="number" id="pauseSec" min="1" max="300" step="1" />
-        <span class="hint">s</span>
-      </div>
-      <div class="row">
-        <span class="k" style="width:74px">Escalate</span>
-        <input type="number" id="escalateMin" min="0" max="120" step="1" />
-        <span class="hint">min &middot; 0 = never</span>
-      </div>
-      <div class="row">
-        <span class="k" style="width:74px">Max ring</span>
-        <input type="number" id="maxRingMin" min="0" max="600" step="1" />
-        <span class="hint">min &middot; 0 = walang hanggan</span>
-      </div>
-      <div class="row">
-        <span class="k" style="width:74px">Volume</span>
-        <input type="range" id="volume" min="0" max="100" step="5" style="flex:1" />
-        <span class="v" id="volLabel" style="width:36px;text-align:right">80%</span>
-      </div>
-      <div class="row">
-        <label class="row" style="gap:6px; cursor:pointer">
-          <input type="checkbox" id="openOnStartup" />
-          <span>Buksan ang inbox tab pag-start ng Chrome</span>
-        </label>
-      </div>
-      <div class="row">
-        <button id="testSound">Test sound</button>
-        <button id="stopAlert">Stop alert</button>
-        <span class="sp"></span>
-        <span class="hint" id="alertState">idle</span>
-      </div>
-      <div class="hint">Tumutunog nang paulit-ulit hanggang bumaba sa 0 ang unread o i-stop mo.</div>
-    </div>
-  </details>
 
   <script src="popup.js"></script>
 </body>

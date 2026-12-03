@@ -4,8 +4,9 @@ Chrome extension that reads the unread-message count from the Meta Business Suit
 inbox reliably, so we can alert you when a new chat arrives (Meta's own
 notification does not fire for this account).
 
-**Phase 2 (this build): reader + audible alert.** The reader is validated against
-live traffic; this build adds the ringtone, toast, badge and blindness alarm.
+**Phase 3 (this build): reader + message alert + escalating blind alarm.** The
+reader and message ringtone are validated against live traffic; this build turns
+blindness into a first-class alarm with its own sound, cadence and settings.
 
 ---
 
@@ -38,22 +39,27 @@ why the monitoring tab must stay there.
   Link present + no status node = 0 unread.
 - **Detector B** — the visible numeric pill. Cross-check only.
 - **Baseline rule** — the first read after load never alerts; only increases do.
-- **Blind alarm** — if no detector can read for N minutes, the icon goes red. A
+- **Blind alarm** — the panel warns the instant a signal is lost; if it survives
+  `blindAfterSec` the background rings its own siren and keeps escalating. A
   silent failure is worse than a loud one.
 - **Decrease confirmation** — increases commit immediately (they are what matter);
   decreases must hold for 1.5s, because the badge node briefly disappears during
   React re-renders and would otherwise look like "all read".
+- **Persistent mismatch** — a momentary `A != B` is a normal render artifact; a
+  disagreement that lasts `blindAfterSec` is treated as blind.
 - **Top-layer panel** — the debug panel is a manual `popover`, so it is viewport
   anchored even on pages with transformed/zoomed ancestors (this was clipping it
   in a narrow window).
 - **Timer-free scheduling** — `setTimeout` is throttled/frozen in hidden tabs, so
   mutation coalescing uses `MessageChannel` and rendering is synchronous.
 
-## Alert engine (Phase 2)
+## Alert engine
 
-The ringtone is **one looping audio buffer**, `[ring ... silence ...]` repeated.
-That is deliberate: it removes repeated alarms, so Chrome's 30s `chrome.alarms`
-minimum and timer drift do not apply.
+Both alert kinds share **one looping audio buffer**, `[sound ... silence ...]`
+repeated. That is deliberate: it removes repeated alarms, so Chrome's 30s
+`chrome.alarms` minimum and timer drift do not apply.
+
+### New message
 
 | Stage | When | Pattern |
 |---|---|---|
@@ -61,19 +67,51 @@ minimum and timer drift do not apply.
 | 1 | after `escalateAfterMin` | same tone, pause halved (min 2s) |
 | 2 | after 2× `escalateAfterMin` | continuous klaxon, 0.3s gap |
 
-It stops when the unread count reaches 0, when `maxRingMin` is reached, or when
-you press **Stop alert** in the popup. Settings are editable in the popup and
-apply live, including while it is ringing.
+Stops when the unread count reaches 0, when `maxRingMin` is reached, or when
+**Stop alert** is pressed. Settings apply live, including while ringing.
+
+### Blind alarm
+
+| Stage | When | Pattern |
+|---|---|---|
+| Warning | signal lost | panel turns yellow immediately, **no sound** |
+| 0 | after `blindAfterSec` (default 5s) | siren, every `repeatSec` (default 4s) |
+| 1 | after `escalateAfterSec` (default 20s) | siren, every `escalateRepeatSec` (2s) |
+| 2 | after `continuousAfterSec` (default 60s) | continuous siren, 0.3s gap |
+| Recovery | reader works again | stops at once; a waiting message alert resumes |
+
+- The blind **siren** is a rising/falling sweep, deliberately different from the
+  message ding-dong / beep / klaxon, so you can tell them apart with your eyes
+  closed.
+- Volume is independent (default 100% blind vs 80% message).
+- **Stop** does not silence forever: it snoozes for 5 minutes, then re-alarms if
+  the tab is still blind. The red `!` badge stays.
+- **Max alarm** defaults to 0 = keep ringing until the signal returns. A positive
+  value stops the sound (badge stays red) and shows a toast.
+- **Tab closed / discarded** also alarms, with the reason in the toast.
+
+Why the 30s caveat only applies to a frozen tab:
+
+| Failure | Detection |
+|---|---|
+| Inbox nav disappears / navigate away | ~1s, `MutationObserver` |
+| Detectors persistently disagree | `blindAfterSec`, no timer |
+| Tab closed / discarded | instant, `tabs` events |
+| Tab frozen but still open | ~30s, `chrome.alarms` watchdog ping |
+
+Everything except the frozen-tab watchdog is event-driven; the alarm audio
+itself never uses `chrome.alarms`.
 
 - **Audio document** — an offscreen document (`AUDIO_PLAYBACK`) owns the
   `AudioContext`, so audio keeps playing while the inbox tab is hidden.
-- **No audio files** — the ringtones are synthesized with `OfflineAudioContext`
-  at runtime (ding-dong / beep / klaxon).
-- **Toast** — `chrome.notifications`, silent, because the ringtone is the sound.
-  It opens the monitoring tab when clicked.
+- **No audio files** — all sounds are synthesized with `OfflineAudioContext`.
+- **Toast** — `chrome.notifications`, silent, auto-dismissing by default. It can
+  be turned off per alert (sound + badge still work). It opens the monitoring tab
+  when clicked.
 - **Badge** — red count on the toolbar icon; `!` when blind.
-- **Blindness alarm** — the content script reports health; a 5-minute gap with no
-  readable nav raises a persistent toast and turns the badge red.
+- **Blind watchdog** — the content script reports health; the service worker
+  pings every 30s to catch a frozen tab, plus instant `tabs` events for close and
+  discard.
 
 ## Install (unpacked)
 
@@ -115,13 +153,23 @@ steps, not code changes.
 ## Using it
 
 - A debug panel appears bottom-left of the page: count, source, detectors,
-  blind timer, route, events.
-- Click the extension icon for the popup: count, simulator, reader settings,
-  **Alert** settings (ringtone, ring/pause, escalation, max ring, volume),
-  **Test sound** and **Stop alert**, plus the startup-tab toggle.
-- **Simulator** (`Set` / `+1` / `Clear`) lets you test the count logic and the
-  alert pipeline without waiting for a real customer message. Simulated counts
-  are never persisted and their toast is prefixed `TEST`.
+  blind warning/alarm state, route, events.
+- Click the extension icon for the popup. It is intentionally compact: a status
+  line plus collapsed sections you open only when needed.
+  - **Alert** — message ringtone, ring/pause, escalation, max ring, volume, toast,
+    startup-tab toggle, **Test sound**.
+  - **Blind alarm** — enable, `blindAfterSec`, repeat, escalation, continuous,
+    max, sound, volume, toast, **Test siren**, **Sim 30s**, **Sim full**.
+  - **Reader** — page panel toggle, force scan, reset panel.
+  - **Simulator** — `Set` / `+1` / `Clear` to test the count pipeline without a
+    real customer message. Simulated counts are never persisted and their toast
+    is prefixed `TEST`.
+  - **Events** — the same log as the page panel.
+- **Stop alert** only appears while something is ringing. For the blind alarm it
+  snoozes for 5 minutes instead of staying silent forever.
+- **Sim 30s / Sim full** run the blind flow without touching the Meta page:
+  warning → siren → faster siren → recovery. `Sim full` runs past the continuous
+  stage (`continuousAfterSec` + 10s), so the whole escalation can be heard.
 
 ## Test matrix
 
@@ -132,8 +180,16 @@ steps, not code changes.
 | Read on phone (count drops) | Event `down`, ringtone stops |
 | Tab hidden / backgrounded | Still updates via live region |
 | Reload / restart Chrome | No double events (baseline re-read) |
-| Nav not found (other route) | `missing` + blind timer runs |
-| Meta redesigns the DOM | Blind alarm goes red + toast |
+| Nav not found (other route) | `missing` + yellow warning, siren after `blindAfterSec` |
+| Persistent `A != B` | Warning, then blind alarm after `blindAfterSec` |
+| Meta redesigns the DOM | Blind alarm rings + toast; reason in the toast |
+| Blind signal returns | Siren stops; waiting message alert resumes |
+| **Sim 30s** | Warning → siren at 5s → faster at 20s → recovers at 30s |
+| **Sim full** | Also reaches the continuous siren stage, then recovers |
+| `Test siren` | One blind cycle, no alert state change |
+| Blind left running | Escalates at 20s/60s; max alarm stops sound but badge stays `!` |
+| **Snooze blind** | Silent 5 min, red `!` stays, re-alarms if still blind |
+| Close monitoring tab | Blind alarm with “Sarado ang monitoring tab” |
 | Unread left for `maxRingMin` | Ringtone stops, "Tumigil ang tunog" toast |
 | Windows muted | No sound, but toast and badge still fire |
 | `Test sound` | One ring cycle, no alert state change |
@@ -150,7 +206,7 @@ powercfg /change standby-timeout-ac 30
 
 ## Next phases
 
-- **Phase 2** — done: looping ringtone (no alarm minimum), escalation, toast,
-  badge, blindness alarm, popup settings.
-- **Phase 3** — quiet hours, per-channel switches, optional keep-awake helper,
-  and a "quiet while I'm actively replying" option.
+- **Phase 3** — done: escalating blind alarm with its own siren, watchdog,
+  snooze, priority over message alerts, collapsible popup.
+- **Phase 4** — quiet hours, per-channel switches, "quiet while I'm actively
+  replying", optional keep-awake helper, packaging for the Web Store.

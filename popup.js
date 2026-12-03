@@ -2,14 +2,14 @@
 
 const $ = (id) => document.getElementById(id);
 
-const BLIND_OPTIONS = [60000, 180000, 300000, 900000];
-
 let monitorTab = null;
 let state = null;
 let refreshTimer = null;
 let alertInfo = null;
-let formLoaded = false;
-let saveTimer = null;
+let alertFormLoaded = false;
+let blindFormLoaded = false;
+let alertSaveTimer = null;
+let blindSaveTimer = null;
 
 /* ------------------------------------------------------------------ */
 /* tab discovery + messaging                                           */
@@ -88,6 +88,27 @@ function clock(ts) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
+function reasonLabel(reason) {
+  switch (reason) {
+    case 'nav-missing':
+      return 'Nawala ang inbox nav';
+    case 'not-inbox':
+      return 'Naka-navigate palayo ang tab';
+    case 'mismatch':
+      return 'Hindi magkasundo ang detectors';
+    case 'frozen':
+      return 'Hindi nagre-report ang tab';
+    case 'tab-closed':
+      return 'Sarado ang monitoring tab';
+    case 'tab-discarded':
+      return 'Na-discard ang monitoring tab';
+    case 'simulated':
+      return 'Simulated blind (test)';
+    default:
+      return 'Hindi makabasa';
+  }
+}
+
 function detectorHtml(d) {
   if (d === 'ok') return '<span class="ok">ok</span>';
   if (d === 'missing') return '<span class="badT">missing</span>';
@@ -109,16 +130,83 @@ function showEmpty(show) {
   $('focusTab').disabled = show;
 }
 
-function render() {
+function renderStatusLine() {
+  const now = Date.now();
+  const parts = [];
+
   if (!state) {
+    parts.push('<span class="warnT">walang monitor tab</span>');
+    if (alertInfo && alertInfo.alertKind) {
+      parts.push(
+        '<span class="badT">' +
+          (alertInfo.alertKind === 'blind' ? 'blind alarm' : 'tumutunog') +
+          '</span>'
+      );
+    }
+  } else {
+    if (!state.armed) parts.push('<span class="warnT">dormant</span>');
+    else if (state.navFound) parts.push('<span class="ok">✓ inbox</span>');
+    else parts.push('<span class="badT">✗ walang inbox nav</span>');
+
+    if (alertInfo && alertInfo.alertKind === 'blind') {
+      parts.push('<span class="badT">blind alarm</span>');
+    } else if (alertInfo && alertInfo.alertKind === 'message') {
+      parts.push('<span class="badT">tumutunog</span>');
+    } else if (alertInfo && alertInfo.blind && alertInfo.blindSnoozeUntil > now) {
+      parts.push('<span class="warnT">blind · snoozed</span>');
+    } else {
+      parts.push('alert idle');
+    }
+
+    if (alertInfo && alertInfo.blind) {
+      const gap = alertInfo.blindSince ? now - alertInfo.blindSince : 0;
+      parts.push(
+        '<span class="badT">blind ' +
+          rel(gap) +
+          (alertInfo.blindReason ? ' · ' + escapeHtml(alertInfo.blindReason) : '') +
+          '</span>'
+      );
+    } else if (state.lossSince) {
+      parts.push(
+        '<span class="warnT">warning ' +
+          rel(now - state.lossSince) +
+          ' / ' +
+          (state.blindAfterSec || 5) +
+          's</span>'
+      );
+    } else {
+      parts.push('<span class="ok">blind ok</span>');
+    }
+  }
+
+  $('statusLine').innerHTML = parts.join('<span class="sep"> · </span>');
+}
+
+function render() {
+  if (!state && !(alertInfo && alertInfo.alerting)) {
     showEmpty(true);
+    renderStatusLine();
+    return;
+  }
+
+  if (!state) {
+    // no monitoring tab, but an alarm is still ringing (e.g. tab was closed)
+    showEmpty(false);
+    $('dot').className = 'dot bad';
+    $('num').textContent = '–';
+    $('num').className = 'num';
+    $('delta').textContent = '';
+    $('routeLine').innerHTML = '<span class="badT">walang monitoring tab</span>';
+    $('events').innerHTML = '<div class="t">wala pa</div>';
+    renderStatusLine();
+    updateSummaries();
     return;
   }
   showEmpty(false);
 
-  const status = state.blind ? 'bad' : !state.navFound ? 'warn' : 'ok';
+  const status = alertInfo && alertInfo.blind ? 'bad' : state.blind ? 'bad' : state.lossSince || !state.navFound ? 'warn' : 'ok';
   $('dot').className = 'dot ' + status;
-  $('ver').textContent = state.build || '0.1.0';
+  $('ver').textContent = state.build || '0.3.0';
 
   $('num').textContent = state.count === null ? '–' : String(state.count);
   $('num').className = 'num' + (state.count > 0 ? ' hot' : '');
@@ -135,27 +223,6 @@ function render() {
       ' · ' + escapeHtml(state.route || '—')
     : '<span class="warnT">dormant</span> · hindi pa naabot ang inbox route';
 
-  $('source').textContent =
-    state.source === 'fake'
-      ? 'fake (simulated)'
-      : state.source === 'A'
-      ? 'A · live region'
-      : state.source === 'B'
-      ? 'B · visible pill'
-      : state.source || '—';
-
-  $('detectors').innerHTML =
-    'A ' + detectorHtml(state.detectors.A) + ' · B ' + detectorHtml(state.detectors.B);
-
-  $('change').textContent = clock(state.lastChangeAt);
-  $('scanAt').textContent = state.lastScanAt ? rel(Date.now() - state.lastScanAt) + ' ago' : '—';
-
-  if (state.blind) {
-    $('blind').innerHTML = '<span class="badT">BLIND ' + rel(state.blindGapMs) + '</span>';
-  } else {
-    $('blind').innerHTML = '<span class="ok">ok</span> ' + rel(state.blindGapMs) + ' / ' + rel(state.blindMs);
-  }
-
   // simulator state
   const f = state.fake;
   $('fakeState').innerHTML =
@@ -163,12 +230,6 @@ function render() {
       ? 'Walang simulation. Live ang binabasa.'
       : '<span class="warnT">Simulated: ' + f + ' unread</span> — hindi ito totoong count.';
 
-  // blind select
-  const sel = $('blindSelect');
-  const match = BLIND_OPTIONS.find((v) => v === state.blindMs);
-  sel.value = String(match || 300000);
-
-  // panel toggle
   $('panelToggle').checked = !!state.panelVisible;
 
   // events
@@ -179,6 +240,9 @@ function render() {
     );
   });
   $('events').innerHTML = rows.join('') || '<div class="t">wala pa</div>';
+
+  renderStatusLine();
+  updateSummaries();
 }
 
 /* ------------------------------------------------------------------ */
@@ -192,6 +256,7 @@ function readAlertForm() {
     escalateAfterMin: Math.max(0, parseInt($('escalateMin').value, 10) || 0),
     maxRingMin: Math.max(0, parseInt($('maxRingMin').value, 10) || 0),
     volume: Math.max(0, Math.min(100, parseInt($('volume').value, 10) || 0)) / 100,
+    toast: $('toastToggle').checked,
     openOnStartup: $('openOnStartup').checked,
   };
 }
@@ -206,8 +271,10 @@ function fillAlertForm(s) {
   const vol = Math.round((s.volume != null ? s.volume : 0.8) * 100);
   $('volume').value = String(vol);
   $('volLabel').textContent = vol + '%';
+  $('toastToggle').checked = s.toast !== false;
   $('openOnStartup').checked = s.openOnStartup !== false;
-  formLoaded = true;
+  alertFormLoaded = true;
+  updateSummaries();
 }
 
 function renderAlert(info) {
@@ -217,26 +284,144 @@ function renderAlert(info) {
     $('stopAlert').disabled = true;
     return;
   }
-  if (!formLoaded && info.settings) fillAlertForm(info.settings);
+  if (!alertFormLoaded && info.settings) fillAlertForm(info.settings);
 
-  $('alertState').innerHTML = info.alerting
-    ? '<span class="ringing">● tumutunog</span>'
-    : info.blind
-    ? '<span class="badT">blind</span>'
-    : 'idle';
+  $('alertState').innerHTML =
+    info.alertKind === 'message'
+      ? '<span class="ringing">● tumutunog</span>'
+      : info.alertKind === 'blind'
+      ? '<span class="warnT">blind ang priority</span>'
+      : 'idle';
 
   $('testSound').disabled = !!info.alerting;
-  $('stopAlert').disabled = !info.alerting;
+
+  const row = $('alertRow');
+  row.hidden = !info.alerting;
+  if (info.alerting) {
+    const blind = info.alertKind === 'blind';
+    $('stopAlert').textContent = blind ? 'Snooze ' + (info.blindSettings.snoozeMin || 5) + 'm' : 'Stop alert';
+    $('stopHint').textContent = blind
+      ? 'Babalik ang alarm pagkatapos ng snooze kung blind pa rin.'
+      : 'Hihinto ang tunog kapag nabasa na.';
+    $('stopAlert').disabled = false;
+  }
 }
 
+function updateSummaries() {
+  if (alertFormLoaded) {
+    $('alertMeta').textContent =
+      ($('ringSec').value || '1.5') +
+      's / ' +
+      ($('pauseSec').value || '8.5') +
+      's · ' +
+      ($('volume').value || '80') +
+      '%';
+  }
+  if (blindFormLoaded) {
+    $('blindMeta').textContent =
+      ($('blindAfterSec').value || '5') +
+      's → ' +
+      ($('blindEscRepeatSec').value || '2') +
+      's · ' +
+      ($('blindVolume').value || '100') +
+      '%';
+  }
+  $('readerMeta').textContent = $('panelToggle').checked ? 'panel on' : 'panel off';
+  $('simMeta').textContent = state && state.fake !== null && state.fake !== undefined ? 'sim ' + state.fake : 'live';
+  $('eventsMeta').textContent = state && state.events ? String(state.events.length) : '0';
+}
+
+/* ------------------------------------------------------------------ */
+/* blind settings                                                      */
+/* ------------------------------------------------------------------ */
+function readBlindForm() {
+  return {
+    enabled: $('blindEnabled').checked,
+    afterSec: Math.max(1, parseInt($('blindAfterSec').value, 10) || 5),
+    repeatSec: Math.max(1, parseInt($('blindRepeatSec').value, 10) || 4),
+    escalateAfterSec: Math.max(1, parseInt($('blindEscAfterSec').value, 10) || 20),
+    escalateRepeatSec: Math.max(1, parseInt($('blindEscRepeatSec').value, 10) || 2),
+    continuousAfterSec: Math.max(0, parseInt($('blindContinuousSec').value, 10) || 0),
+    maxMin: Math.max(0, parseInt($('blindMaxMin').value, 10) || 0),
+    sound: $('blindSoundSel').value,
+    volume: Math.max(0, Math.min(100, parseInt($('blindVolume').value, 10) || 0)) / 100,
+    toast: $('blindToast').checked,
+  };
+}
+
+function fillBlindForm(s) {
+  if (!s) return;
+  $('blindEnabled').checked = s.enabled !== false;
+  $('blindAfterSec').value = s.afterSec != null ? s.afterSec : 5;
+  $('blindRepeatSec').value = s.repeatSec != null ? s.repeatSec : 4;
+  $('blindEscAfterSec').value = s.escalateAfterSec != null ? s.escalateAfterSec : 20;
+  $('blindEscRepeatSec').value = s.escalateRepeatSec != null ? s.escalateRepeatSec : 2;
+  $('blindContinuousSec').value = s.continuousAfterSec != null ? s.continuousAfterSec : 60;
+  $('blindMaxMin').value = s.maxMin != null ? s.maxMin : 0;
+  $('blindSoundSel').value = s.sound || 'siren';
+  const vol = Math.round((s.volume != null ? s.volume : 1) * 100);
+  $('blindVolume').value = String(vol);
+  $('blindVolLabel').textContent = vol + '%';
+  $('blindToast').checked = s.toast !== false;
+  blindFormLoaded = true;
+  updateSummaries();
+}
+
+function renderBlind(info) {
+  if (!info) {
+    $('blindState').innerHTML = '<span class="warnT">background off</span>';
+    $('testBlind').disabled = true;
+    $('simBlind').disabled = !state;
+    $('simBlindFull').disabled = !state;
+    return;
+  }
+  if (!blindFormLoaded && info.blindSettings) fillBlindForm(info.blindSettings);
+
+  const now = Date.now();
+  if (info.blind) {
+    const gap = info.blindSince ? now - info.blindSince : 0;
+    $('blindState').innerHTML =
+      '<span class="badT">BLIND ' +
+      rel(gap) +
+      '</span>' +
+      (info.blindReason ? ' · ' + escapeHtml(reasonLabel(info.blindReason)) : '');
+  } else if (info.blindSnoozeUntil > now) {
+    $('blindState').innerHTML =
+      '<span class="warnT">snoozed ' + rel(info.blindSnoozeUntil - now) + '</span>';
+  } else {
+    $('blindState').innerHTML =
+      '<span class="ok">ok</span> · alarm after ' + (info.blindSettings.afterSec || 5) + 's';
+  }
+
+  $('testBlind').disabled = !!info.alerting;
+  $('simBlind').disabled = !state || !!info.alerting;
+  $('simBlindFull').disabled = !state || !!info.alerting;
+}
+
+/* ------------------------------------------------------------------ */
+/* save (debounced per section)                                        */
+/* ------------------------------------------------------------------ */
 async function saveAlert() {
-  const res = await sendBg({ type: 'mbs:setSettings', settings: readAlertForm() });
+  const res = await sendBg({ type: 'mbs:setSettings', section: 'alert', settings: readAlertForm() });
   if (res && res.ok) alertInfo = Object.assign({}, alertInfo, { settings: res.settings });
 }
 
-function scheduleSave() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(saveAlert, 250);
+async function saveBlind() {
+  const res = await sendBg({ type: 'mbs:setSettings', section: 'blind', settings: readBlindForm() });
+  if (res && res.ok) alertInfo = Object.assign({}, alertInfo, { blindSettings: res.blindSettings });
+  // mirror the threshold in the content script immediately, even if the
+  // storage event is delayed while the tab is busy
+  if (monitorTab) call({ type: 'setBlindSettings', settings: readBlindForm() }).catch(() => {});
+}
+
+function scheduleAlertSave() {
+  clearTimeout(alertSaveTimer);
+  alertSaveTimer = setTimeout(saveAlert, 250);
+}
+
+function scheduleBlindSave() {
+  clearTimeout(blindSaveTimer);
+  blindSaveTimer = setTimeout(saveBlind, 250);
 }
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +445,8 @@ async function refresh() {
 
   render();
   renderAlert(alertInfo);
+  renderBlind(alertInfo);
+  renderStatusLine();
 }
 
 /* ------------------------------------------------------------------ */
@@ -275,6 +462,7 @@ async function withErrors(fn) {
   await refresh();
 }
 
+/* simulator */
 $('fakeSet').addEventListener('click', () =>
   withErrors(async () => {
     const v = Math.max(0, parseInt($('fakeValue').value, 10) || 0);
@@ -297,12 +485,7 @@ $('fakeClear').addEventListener('click', () =>
   })
 );
 
-$('blindSelect').addEventListener('change', () =>
-  withErrors(async () => {
-    await call({ type: 'setBlindMs', value: parseInt($('blindSelect').value, 10) });
-  })
-);
-
+/* reader */
 $('panelToggle').addEventListener('change', () =>
   withErrors(async () => {
     await call({ type: 'setPanel', value: $('panelToggle').checked });
@@ -321,21 +504,73 @@ $('resetPanel').addEventListener('click', () =>
   })
 );
 
-/* alert settings */
-['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin', 'openOnStartup'].forEach((id) => {
-  $(id).addEventListener('change', scheduleSave);
+/* message alert */
+['soundSel', 'ringSec', 'pauseSec', 'escalateMin', 'maxRingMin', 'toastToggle', 'openOnStartup'].forEach((id) => {
+  $(id).addEventListener('change', () => {
+    updateSummaries();
+    scheduleAlertSave();
+  });
 });
 
 $('volume').addEventListener('input', () => {
   $('volLabel').textContent = $('volume').value + '%';
-  scheduleSave();
+  updateSummaries();
+  scheduleAlertSave();
 });
 
 $('testSound').addEventListener('click', () =>
   withErrors(async () => {
     await saveAlert();
-    const res = await sendBg({ type: 'mbs:testSound', settings: readAlertForm() });
+    const res = await sendBg({ type: 'mbs:testSound', kind: 'message', settings: readAlertForm() });
     if (res && !res.ok) throw new Error(res.error || 'test failed');
+  })
+);
+
+/* blind alarm */
+[
+  'blindEnabled',
+  'blindAfterSec',
+  'blindRepeatSec',
+  'blindEscAfterSec',
+  'blindEscRepeatSec',
+  'blindContinuousSec',
+  'blindMaxMin',
+  'blindSoundSel',
+  'blindToast',
+].forEach((id) => {
+  $(id).addEventListener('change', () => {
+    updateSummaries();
+    scheduleBlindSave();
+  });
+});
+
+$('blindVolume').addEventListener('input', () => {
+  $('blindVolLabel').textContent = $('blindVolume').value + '%';
+  updateSummaries();
+  scheduleBlindSave();
+});
+
+$('testBlind').addEventListener('click', () =>
+  withErrors(async () => {
+    await saveBlind();
+    const res = await sendBg({ type: 'mbs:testSound', kind: 'blind', settings: readBlindForm() });
+    if (res && !res.ok) throw new Error(res.error || 'test failed');
+  })
+);
+
+$('simBlind').addEventListener('click', () =>
+  withErrors(async () => {
+    await saveBlind();
+    await call({ type: 'simulateBlind', durationMs: 30000 });
+  })
+);
+
+$('simBlindFull').addEventListener('click', () =>
+  withErrors(async () => {
+    await saveBlind();
+    // enough to pass the continuous stage (60s by default), then recover
+    const cont = Math.max(30, parseInt($('blindContinuousSec').value, 10) || 60);
+    await call({ type: 'simulateBlind', durationMs: (cont + 10) * 1000 });
   })
 );
 
@@ -345,6 +580,7 @@ $('stopAlert').addEventListener('click', () =>
   })
 );
 
+/* header actions */
 $('focusTab').addEventListener('click', () =>
   withErrors(async () => {
     if (!monitorTab) monitorTab = await findMonitorTab();
@@ -358,7 +594,10 @@ $('focusTab').addEventListener('click', () =>
 
 $('openInbox').addEventListener('click', () =>
   withErrors(async () => {
-    const tab = await chrome.tabs.create({ url: 'https://business.facebook.com/latest/inbox/all/' });
+    const tab = await chrome.tabs.create({
+      url: 'https://business.facebook.com/latest/inbox/all/',
+      pinned: true,
+    });
     monitorTab = tab;
     setTimeout(refresh, 2500);
   })
