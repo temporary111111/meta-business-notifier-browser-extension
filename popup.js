@@ -15,10 +15,14 @@ let blindSaveTimer = null;
 /* tab discovery + messaging                                           */
 /* ------------------------------------------------------------------ */
 async function queryCandidates() {
-  const tabs = await chrome.tabs.query({});
-  return tabs.filter(
-    (t) => t.url && /^https:\/\/business\.facebook\.com\//.test(t.url) && t.id != null
-  );
+  try {
+    const tabs = await chrome.tabs.query({});
+    return tabs.filter(
+      (t) => t.url && /^https:\/\/business\.facebook\.com\//.test(t.url) && t.id != null
+    );
+  } catch {
+    return [];
+  }
 }
 
 function send(tabId, msg) {
@@ -36,6 +40,10 @@ function send(tabId, msg) {
 function sendBg(msg) {
   return new Promise((resolve) => {
     try {
+      if (!chrome.runtime || !chrome.runtime.id) {
+        resolve(null);
+        return;
+      }
       chrome.runtime.sendMessage(msg, (res) => {
         void chrome.runtime.lastError;
         resolve(res || null);
@@ -278,10 +286,11 @@ function fillAlertForm(s) {
 }
 
 function renderAlert(info) {
-  if (!info) {
+  if (!info || !info.settings) {
     $('alertState').innerHTML = '<span class="warnT">background off</span>';
     $('testSound').disabled = true;
     $('stopAlert').disabled = true;
+    $('alertRow').hidden = true;
     return;
   }
   if (!alertFormLoaded && info.settings) fillAlertForm(info.settings);
@@ -299,7 +308,8 @@ function renderAlert(info) {
   row.hidden = !info.alerting;
   if (info.alerting) {
     const blind = info.alertKind === 'blind';
-    $('stopAlert').textContent = blind ? 'Snooze ' + (info.blindSettings.snoozeMin || 5) + 'm' : 'Stop alert';
+    const snooze = (info.blindSettings && info.blindSettings.snoozeMin) || 5;
+    $('stopAlert').textContent = blind ? 'Snooze ' + snooze + 'm' : 'Stop alert';
     $('stopHint').textContent = blind
       ? 'Babalik ang alarm pagkatapos ng snooze kung blind pa rin.'
       : 'Hihinto ang tunog kapag nabasa na.';
@@ -368,7 +378,7 @@ function fillBlindForm(s) {
 }
 
 function renderBlind(info) {
-  if (!info) {
+  if (!info || !info.blindSettings) {
     $('blindState').innerHTML = '<span class="warnT">background off</span>';
     $('testBlind').disabled = true;
     $('simBlind').disabled = !state;
@@ -428,6 +438,14 @@ function scheduleBlindSave() {
 /* refresh loop                                                        */
 /* ------------------------------------------------------------------ */
 async function refresh() {
+  // the popup can outlive an extension reload for a moment; stop quietly
+  // instead of logging "Extension context invalidated" as an extension error
+  if (!chrome.runtime || !chrome.runtime.id) {
+    if (refreshTimer) clearInterval(refreshTimer);
+    refreshTimer = null;
+    return;
+  }
+
   alertInfo = await sendBg({ type: 'mbs:getAlert' });
 
   try {
